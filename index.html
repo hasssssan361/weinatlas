@@ -1381,6 +1381,69 @@ const SearchCore = (function(){
     return (where ? 'Aus ' + where + ': ' : '') + bits.join(', ') + '.';
   }
 
+
+  /* ---------- Wunsch als Satz OHNE KI: Schlüsselwörter und Wortschatz des eigenen Sortiments ---------- */
+  const COLOR_WORDS = { rot: 'rot', rotwein: 'rot', roten: 'rot', roter: 'rot', rotes: 'rot', weiss: 'weiss', weisswein: 'weiss', weissen: 'weiss', weisser: 'weiss', weisses: 'weiss',
+    rose: 'rose', rosewein: 'rose', schaumwein: 'schaum', sekt: 'schaum', champagner: 'schaum', prosecco: 'schaum', cremant: 'schaum', perlwein: 'schaum' };
+  // [Muster, Skala, Stufe]; längere/spezifischere Muster zuerst
+  const SCALE_WORDS = [
+    [/\b(ohne holz|kein holz|unholzt|nicht im holz|stahltank)\b/, 'oak', 'low'], [/\b(holz|barrique|holzfass|holzbetont|vanille)\b/, 'oak', 'high'],
+    [/\b(mittelkraftig|mittelschwer)\b/, 'body', 'mid'],
+    [/\b(leicht|leichter|leichte|leichten|leichtes|schlank|filigran|dunn)\b/, 'body', 'low'],
+    [/\b(kraftig|kraftiger|kraftige|kraftigen|vollmundig|schwer|wuchtig|korperreich|vollmundige|dicht|opulent)\b/, 'body', 'high'],
+    [/\b(halbtrocken|feinherb)\b/, 'sweetness', 'mid'], [/\b(trocken|trockener|trockene|trockenen|trockenes)\b/, 'sweetness', 'low'],
+    [/\b(lieblich|suss|susser|susse|sussen|susses|dessertwein)\b/, 'sweetness', 'high'],
+    [/\b(saurearm|saureschwach)\b/, 'acidity', 'low'], [/\b(frisch|frischer|frische|spritzig|lebendig|saurebetont|knackig|saurebetonte)\b/, 'acidity', 'high'],
+    [/\b(tanninarm|weich|weiche|weicher|weichen|samtig|samtige|geschmeidig)\b/, 'tannin', 'low'], [/\b(tanninreich|tanninbetont|gerbstoffreich|strukturiert)\b/, 'tannin', 'high'],
+    [/\b(fruchtig|fruchtiger|fruchtige|fruchtbetont|fruchtbetonte|saftig)\b/, 'fruit', 'high'],
+    [/\b(mineralisch|mineralischer|mineralische|salzig|steinig)\b/, 'minerality', 'high']
+  ];
+  const KNOWN_GRAPES = ['Riesling', 'Spätburgunder', 'Pinot Noir', 'Grauburgunder', 'Pinot Grigio', 'Weißburgunder', 'Chardonnay', 'Sauvignon Blanc', 'Silvaner', 'Müller-Thurgau', 'Gewürztraminer',
+    'Merlot', 'Cabernet Sauvignon', 'Cabernet Franc', 'Syrah', 'Shiraz', 'Grenache', 'Malbec', 'Tempranillo', 'Sangiovese', 'Nebbiolo', 'Primitivo', 'Zinfandel', 'Pinotage', 'Dornfelder', 'Lemberger', 'Chenin Blanc', 'Grüner Veltliner', 'Zweigelt', 'Blaufränkisch', 'Montepulciano', 'Barbera', 'Carmenère', 'Viognier'];
+  const KNOWN_FOODS = ['Fisch', 'Rind', 'Rindfleisch', 'Steak', 'Filet', 'Lamm', 'Wild', 'Käse', 'Pasta', 'Nudeln', 'Dessert', 'Geflügel', 'Hähnchen', 'Ente', 'Meeresfrüchte', 'Muscheln', 'Garnelen', 'Pilze', 'Schwein', 'Gemüse', 'Salat', 'Pizza', 'Burger', 'Lachs', 'Thunfisch', 'Austern', 'Risotto', 'Tapas', 'Grillgerichte', 'Vorspeise'];
+  const wordsIn = (hay, needle) => (' ' + hay + ' ').includes(' ' + norm(needle).replace(/[^a-z0-9]+/g, ' ').trim() + ' ');
+
+  function parseText(text, wines) {
+    const crit = { important: {} }, found = [];
+    const raw = String(text || '').slice(0, 300);
+    const t = norm(raw).replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u').replace(/[^a-z0-9<%€ .,]/g, ' ');
+    const words = norm(raw).replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!words) return { crit, found };
+    const wk = words.replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u');   // Umlaut-Schreibweisen angleichen
+
+    for (const w of wk.split(' ')) if (COLOR_WORDS[w]) { crit.color = COLOR_WORDS[w]; found.push(COLORS[crit.color]); break; }
+
+    let m = /(?:unter|bis|maximal|max\.?|hochstens|nicht mehr als|<)\s*(\d{1,4})(?:[.,]\d+)?\s*(?:€|eur|euro)?/.exec(t) || /(\d{1,4})\s*(?:€|eur|euro)\s*(?:oder weniger|maximal|max)/.exec(t);
+    if (m) { const v = Number(m[1]); if (v > 0) { crit.priceMax = v; found.push('bis ' + v + ' €'); } }
+
+    for (const [re, key, lvl] of SCALE_WORDS) {
+      if (crit[key]) continue;
+      if (re.test(wk)) { crit[key] = lvl; found.push(SCALES[key].label + ' ' + SCALES[key].names[lvl]); }
+    }
+
+    const list = wines || [];
+    const uniq = a => [...new Set(a.filter(Boolean))];
+    const countries = uniq(list.map(w => w.country || w.origin_country)), regions = uniq(list.map(w => w.region || w.origin_region));
+    const region = regions.sort((a, b) => b.length - a.length).find(r => wordsIn(words, r));
+    if (region) {
+      crit.region = region; found.push(region);
+      const w0 = list.find(w => (w.region || w.origin_region) === region); const c = w0 && (w0.country || w0.origin_country); if (c) crit.country = c;
+    } else {
+      const country = countries.sort((a, b) => b.length - a.length).find(c => wordsIn(words, c));
+      if (country) { crit.country = country; found.push(country); }
+    }
+    const profGrapes = uniq(list.flatMap(w => (w.profile && w.profile.grapes) || []));
+    const grape = uniq(profGrapes.concat(KNOWN_GRAPES)).sort((a, b) => b.length - a.length).find(g => wordsIn(words, g));
+    if (grape) { crit.grape = grape; found.push(grape); }
+    const aromas = uniq(list.flatMap(w => (w.profile && w.profile.aromas) || []));
+    const aroma = aromas.sort((a, b) => b.length - a.length).find(x => x.length > 2 && wordsIn(words, x));
+    if (aroma) { crit.aroma = aroma; found.push(aroma); }
+    const foods = uniq(list.flatMap(w => (w.profile && w.profile.pairing_dishes) || []).concat(KNOWN_FOODS));
+    const food = foods.sort((a, b) => b.length - a.length).find(x => x.length > 2 && wordsIn(words, x));
+    if (food) { crit.food = food; found.push('passt zu ' + food); }
+    return { crit, found };
+  }
+
   /* Antwort der KI-Suche (ungeprüft!) in sichere Kriterien umwandeln: nur bekannte Schlüssel und Werte. */
   function sanitizeCriteria(raw){
     const out = { important: {} };
@@ -1394,7 +1457,7 @@ const SearchCore = (function(){
     return out;
   }
 
-  return { SCALES, COLORS, LEVELS, evaluate, search, explain, pitch, isActive, colorOf, norm, sanitizeCriteria };
+  return { SCALES, COLORS, LEVELS, evaluate, search, explain, pitch, isActive, colorOf, norm, sanitizeCriteria, parseText };
 })();
 
 /* ---- textgen.js ---- */
@@ -1504,10 +1567,12 @@ const Search = (function(){
       <div class="l-head"><h2>Weinberatung</h2><div class="l-sub">Was wünscht sich der Gast? Gesucht wird nur im Sortiment dieses Restaurants.</div></div>
       <div id="sFeat">${featuredHtml()}</div>
       <div class="card" style="padding:12px 16px;margin-bottom:12px">
-        <div class="s-sub" style="margin-top:0">Wunsch als Satz <span class="l-sub">· KI übersetzt ihn in Filter</span></div>
+        <div class="s-sub" style="margin-top:0">Wunsch als Satz <span class="l-sub">· kostenlos, ohne KI</span></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="l-search" id="sAi" maxlength="300" style="flex:1 1 220px;margin:0" placeholder="z. B. leicht und fruchtig, unter 60 €, passt zu Fisch" autocomplete="off"><button type="button" class="m-btn" id="sAiGo">Filter setzen</button></div>
+        <div style="margin-top:6px"><button type="button" class="btn-s" id="sAiKi" title="Zählt gegen das KI-Kontingent des Tarifs">Mit KI genauer auswerten</button></div>
         <div class="m-status" id="sAiMsg" role="status"></div>
-        <div class="l-sub">Nur dieser Satz wird zur Auswertung an den KI-Dienst gesendet, keine Weine und keine Personendaten. Gesucht wird danach wie gewohnt nur im eigenen Sortiment. Zählt gegen das Monatskontingent des Tarifs.</div>
+        <div class="l-sub">„Filter setzen“ erkennt Farbe, Preis, Geschmack (leicht, kräftig, trocken, frisch …), Land, Region, Rebsorte, Aroma und Speisen im Satz und kostet nichts; nichts verlässt das Gerät.
+        „Mit KI genauer“ sendet nur diesen Satz an den KI-Dienst (keine Weine, keine Personendaten) und zählt gegen das Monatskontingent. Gesucht wird immer nur im eigenen Sortiment.</div>
       </div>
       <div class="card s-form">
         <input class="l-search" id="sQ" type="search" placeholder="Stichwort (z. B. Riesling, Mosel, Kirsche) …" autocomplete="off">
@@ -1551,8 +1616,9 @@ const Search = (function(){
       const k = b.dataset.star; crit.important[k] = !crit.important[k];
       b.classList.toggle('on', !!crit.important[k]); b.setAttribute('aria-pressed', String(!!crit.important[k])); run();
     });
-    r.querySelector('#sAiGo').onclick = aiSearch;
-    r.querySelector('#sAi').onkeydown = e=>{ if(e.key === 'Enter'){ e.preventDefault(); aiSearch(); } };
+    r.querySelector('#sAiGo').onclick = localSearch;
+    r.querySelector('#sAiKi').onclick = aiSearch;
+    r.querySelector('#sAi').onkeydown = e=>{ if(e.key === 'Enter'){ e.preventDefault(); localSearch(); } };
     r.querySelector('#sReset').onclick = ()=>{ reset(); build(); };
     r.querySelector('#sRes').onclick = e=>{
       if(e.target.closest('#sMore')){ shown += 20; run(); }
@@ -1573,6 +1639,26 @@ const Search = (function(){
     root().querySelectorAll('select[data-k]').forEach(sel=> sel.value = c[sel.dataset.k] || '');
     root().querySelectorAll('[data-star]').forEach(b=>{ const on = !!c.important[b.dataset.star]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
     run();
+  }
+
+  const describe = c=>{
+    const names = [];
+    if(c.color) names.push(SearchCore.COLORS[c.color]);
+    Object.keys(SearchCore.SCALES).forEach(k=>{ if(c[k]) names.push(SearchCore.SCALES[k].label + ' ' + SearchCore.SCALES[k].names[c[k]]); });
+    if(c.priceMax) names.push('bis ' + c.priceMax + ' €');
+    ['grape', 'country', 'region', 'aroma', 'food'].forEach(k=>{ if(c[k]) names.push(c[k]); });
+    return names.join(' · ');
+  };
+
+  /* Kostenlos: Schlüsselwörter und Wortschatz des eigenen Sortiments, rein im Browser */
+  function localSearch(){
+    const q = $('sAi').value.trim(), msg = $('sAiMsg');
+    msg.classList.remove('err'); msg.textContent = '';
+    if(q.length < 3){ msg.textContent = 'Bitte den Wunsch kurz beschreiben.'; msg.classList.add('err'); return; }
+    const c = SearchCore.parseText(q, S.wines || []).crit;
+    if(!SearchCore.isActive(c)){ msg.textContent = 'Daraus konnte ich keine Filter ableiten. Versuche Stichwörter wie „leicht“, „kräftig“, „trocken“, „unter 50 €“, „Riesling“, „zu Fisch“ oder nutze die Filter unten.'; msg.classList.add('err'); return; }
+    applyCrit(c);
+    msg.textContent = 'Gesetzte Filter: ' + describe(c) + '. Unten lassen sich alle Filter noch ändern.';
   }
 
   async function aiSearch(){
@@ -2034,6 +2120,8 @@ const Admin = (function(){
           <button class="tool-btn" id="admNew">＋ Wein hinzufügen</button>
           <button class="tool-btn" id="admImport">▲ Weinkarte importieren (PDF/Excel/CSV)</button>
           <button class="tool-btn" id="admNotes">▲ Geschmacks-PDF importieren</button>
+          <button class="tool-btn" id="admProfiles">▲ Profile aus Excel/CSV</button>
+          <button class="tool-btn" id="admAiProf">✦ Profile aus Notizen (KI)</button>
           <button class="tool-btn" id="admTasks">Lernaufgaben</button>
           <button class="tool-btn quiet" id="admTeam" ${isOwner() ? '' : 'hidden'}>Team</button>
         </div>
@@ -2051,6 +2139,8 @@ const Admin = (function(){
       $('admNew').onclick = ()=> edit(null);
       $('admImport').onclick = ()=> Importer.open();
       $('admNotes').onclick = ()=> Importer.openNotes();
+      $('admProfiles').onclick = ()=> Importer.openProfiles();
+      $('admAiProf').onclick = ()=> Importer.openAiProfiles();
       $('admTasks').onclick = tasks;
       $('admTeam').onclick = team;
       $('admQ').oninput = e=>{ filter.q = e.target.value; renderList(); };
@@ -2627,7 +2717,107 @@ const TableParse = (function(){
     return toWines(csv(await file.text()));
   }
 
-  return { csv, xlsx, toWines, fromFile, MISSING_NAME };
+  /* ---------- Profile (Geschmack) aus Tabelle ---------- */
+  const HEADP = {
+    producer: ['erzeuger', 'weingut', 'produzent', 'winzer', 'producer'],
+    label: ['wein', 'weinname', 'bezeichnung', 'name', 'label', 'cuvee'],
+    color: ['farbe', 'weinfarbe', 'color', 'typ', 'art'],
+    grapes: ['rebsorte', 'rebsorten', 'traube', 'trauben', 'grapes', 'cepage'],
+    abv: ['alkohol', 'alkoholgehalt', 'abv', 'vol', 'alk'],
+    body: ['körper', 'koerper', 'body'],
+    acidity: ['säure', 'saeure', 'acidity'],
+    tannin: ['tannin', 'tannine', 'gerbstoff', 'gerbstoffe'],
+    sweetness: ['süße', 'suesse', 'süsse', 'restsüße', 'restsuesse', 'sweetness'],
+    fruit: ['frucht', 'fruchtigkeit', 'fruit'],
+    minerality: ['mineralität', 'mineralitaet', 'mineralik', 'minerality'],
+    oak: ['holz', 'holzeinsatz', 'barrique', 'oak'],
+    aromas: ['aroma', 'aromen', 'duft', 'aromas'],
+    pairing_dishes: ['speisen', 'passt zu', 'speiseempfehlung', 'speisenempfehlung', 'food pairing', 'pairing'],
+    finish: ['abgang', 'nachhall', 'finish'],
+    serving_temp: ['trinktemperatur', 'temperatur', 'serviertemperatur'],
+    aging: ['ausbau', 'reifung', 'aging'],
+    description_tech: ['fachbeschreibung', 'fachliche beschreibung', 'beschreibung', 'description'],
+    description_service: ['servicebeschreibung', 'service beschreibung', 'servicetext', 'service text', 'service'],
+    selling_points: ['verkaufsargumente', 'argumente', 'verkaufsargument', 'selling points'],
+    guest_hint: ['empfehlung', 'empfehlungssatz', 'gästehinweis', 'gaestehinweis']
+  };
+  Object.keys(HEADP).forEach(k=> HEADP[k] = HEADP[k].map(norm));
+  const SCALE_KEYS = ['body', 'acidity', 'tannin', 'sweetness', 'fruit', 'minerality', 'oak'];
+  const WORD = { 'sehr niedrig': 1, 'sehr leicht': 1, 'sehr gering': 1, 'niedrig': 2, 'leicht': 2, 'gering': 2, 'wenig': 2, 'dezent': 2, 'weich': 2, 'kein': 1, 'keine': 1, 'ohne': 1,
+    'mittel': 3, 'moderat': 3, 'ausgewogen': 3, 'hoch': 4, 'kraftig': 4, 'intensiv': 4, 'ausgepragt': 4, 'deutlich': 4, 'viel': 4, 'sehr hoch': 5, 'sehr kraftig': 5, 'sehr intensiv': 5 };
+  const SWEET = { 'trocken': 1, 'herb': 1, 'halbtrocken': 3, 'feinherb': 3, 'lieblich': 4, 'suss': 5, 'susse': 5, 'suess': 5 };
+  const COLOR_MAP = { rot: 'rot', rotwein: 'rot', red: 'rot', weiss: 'weiss', weisswein: 'weiss', white: 'weiss', rose: 'rose', rosewein: 'rose',
+    schaum: 'schaum', schaumwein: 'schaum', sekt: 'schaum', champagner: 'schaum', cremant: 'schaum', prosecco: 'schaum', orange: 'orange', suess: 'suess', susswein: 'suess', dessertwein: 'suess' };
+  const SPLIT = t=> String(t).split(/[,;|\/]| und /).map(x=> x.trim()).filter(Boolean);
+
+  function scaleValue(key, raw){
+    const t = norm(raw); if(t === '') return { v: null };
+    const n = Number(String(raw).trim().replace(',', '.'));
+    if(isFinite(n) && n >= 1 && n <= 5) return { v: Math.round(n) };
+    if(key === 'sweetness' && SWEET[t] != null) return { v: SWEET[t] };
+    if(WORD[t] != null) return { v: WORD[t] };
+    return { v: null, bad: true };
+  }
+
+  function toProfiles(rows){
+    if(!rows || rows.length < 2) throw new Error('Die Tabelle ist leer oder hat nur eine Kopfzeile.');
+    const map = {};
+    rows[0].forEach((h, i)=>{ const n = norm(h); for(const k of Object.keys(HEADP)) if(map[k] == null && HEADP[k].includes(n)){ map[k] = i; break; } });
+    if(map.label == null) throw new Error('Keine Spalte für den Weinnamen gefunden. Die Kopfzeile braucht „Wein“ (und möglichst „Erzeuger“). Erkannt wurden: ' + rows[0].map(x=> '„' + String(x).trim() + '“').join(', '));
+    const profileCols = Object.keys(map).filter(k=> k !== 'label' && k !== 'producer');
+    if(!profileCols.length) throw new Error('Keine Profilspalten gefunden (z. B. Farbe, Körper, Säure, Aromen, Speisen).');
+    const cell = (r, k)=> map[k] == null ? '' : String(r[map[k]] == null ? '' : r[map[k]]).trim();
+    const items = [], skipped = [], warnings = [];
+    for(let n = 1; n < rows.length; n++){
+      const r = rows[n], label = cell(r, 'label');
+      if(!label){ skipped.push(n + 1); continue; }
+      const p = {}, bad = [];
+      const col = cell(r, 'color');
+      if(col){ const c = COLOR_MAP[norm(col).replace(/ /g, '')]; if(c) p.color = c; else bad.push('Farbe'); }
+      const gr = cell(r, 'grapes'); if(gr) p.grapes = SPLIT(gr);
+      const ab = cell(r, 'abv').replace(/[%\s]|vol\.?/gi, '').replace(',', '.');
+      if(ab){ const v = Number(ab); if(isFinite(v) && v >= 0 && v <= 25) p.abv = v; else bad.push('Alkohol'); }
+      for(const k of SCALE_KEYS){ const c = cell(r, k); if(!c) continue; const sv = scaleValue(k, c); if(sv.v != null) p[k] = sv.v; else bad.push(k); }
+      const ar = cell(r, 'aromas'); if(ar) p.aromas = SPLIT(ar);
+      const pd = cell(r, 'pairing_dishes'); if(pd) p.pairing_dishes = SPLIT(pd);
+      for(const k of ['finish', 'serving_temp', 'aging', 'description_tech', 'description_service', 'guest_hint']){ const v = cell(r, k); if(v) p[k] = v; }
+      const sp = cell(r, 'selling_points'); if(sp) p.selling_points = String(sp).split(/[|;\n]/).map(x=> x.trim()).filter(Boolean);
+      if(bad.length) warnings.push({ row: n + 1, label, fields: bad });
+      if(!Object.keys(p).length){ skipped.push(n + 1); continue; }
+      items.push({ e: cell(r, 'producer'), w: label, profile: p, row: n + 1 });
+    }
+    if(!items.length) throw new Error('Keine Zeile mit Profilangaben gefunden.');
+    return { items, skipped, warnings, columns: profileCols };
+  }
+
+  const TEMPLATE = ['Erzeuger', 'Wein', 'Farbe', 'Rebsorten', 'Alkohol', 'Körper', 'Säure', 'Tannin', 'Süße', 'Frucht', 'Mineralität', 'Holz', 'Aromen', 'Speisen', 'Abgang', 'Trinktemperatur', 'Ausbau', 'Fachbeschreibung', 'Servicebeschreibung', 'Verkaufsargumente', 'Empfehlung'];
+  const TEMPLATE_EX = ['Weingut Beispiel', '2022 Spätburgunder', 'Rot', 'Spätburgunder', '13', '2', '4', '2', 'trocken', '4', '3', '2', 'Kirsche, Vanille', 'Ente, Pilze', 'lang', '16 °C', '12 Monate Barrique', '', '', 'Weich und zugänglich | Passt zu Ente', ''];
+  function templateCsv(){
+    const q = v=> /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+    return '﻿' + [TEMPLATE, TEMPLATE_EX].map(r=> r.map(q).join(';')).join('\r\n') + '\r\n';
+  }
+
+  async function rowsFromFile(file){
+    if(/\.xlsx$/i.test(file.name)) return xlsx(await file.arrayBuffer());
+    if(/\.xls$/i.test(file.name)) throw new Error('Das alte Excel-Format (.xls) wird nicht unterstützt. Bitte als .xlsx oder CSV speichern.');
+    return csv(await file.text());
+  }
+
+
+  /* Antwort der KI (ungeprüft!) auf bekannte Felder und Werte beschränken */
+  function sanitizeProfile(raw){
+    const out = {};
+    if(!raw || typeof raw !== 'object') return out;
+    if(typeof raw.color === 'string' && ['rot', 'weiss', 'rose', 'schaum', 'orange', 'suess'].includes(raw.color)) out.color = raw.color;
+    for(const k of SCALE_KEYS){ const n = Math.round(Number(raw[k])); if(isFinite(n) && n >= 1 && n <= 5) out[k] = n; }
+    for(const k of ['grapes', 'aromas', 'pairing_dishes']){
+      if(Array.isArray(raw[k])){ const a = raw[k].filter(x=> typeof x === 'string').map(x=> x.trim().slice(0, 60)).filter(Boolean).slice(0, 10); if(a.length) out[k] = a; }
+    }
+    if(typeof raw.finish === 'string' && raw.finish.trim()) out.finish = raw.finish.trim().slice(0, 200);
+    return out;
+  }
+
+  return { csv, xlsx, toWines, fromFile, MISSING_NAME, toProfiles, rowsFromFile, templateCsv, sanitizeProfile };
 })();
 
 /* ---- importer.js ---- */
@@ -3049,7 +3239,209 @@ Regeln:
     finally{ const b = $('nApply'); if(b) b.disabled = false; }
   }
 
-  return { open, openNotes };
+  /* ================= PROFILE AUS EXCEL/CSV (kostenlos, ohne KI) ================= */
+  const PROFILE_KEYS = ['color', 'grapes', 'abv', 'body', 'acidity', 'tannin', 'sweetness', 'fruit', 'minerality', 'oak', 'aromas', 'finish', 'serving_temp', 'aging',
+    'pairing_dishes', 'description_tech', 'description_service', 'selling_points', 'guest_hint'];
+  const emptyVal = v=> v == null || v === '' || (Array.isArray(v) && !v.length);
+
+  async function openProfiles(){
+    const wines = await guard(()=> ensureWines(true), 'Weine laden');
+    if(!wines) return;
+    if(!wines.length){ toast('Es gibt noch keine Weine. Importiere zuerst die Weinkarte.', true); return; }
+    Modal.open('Geschmacksprofile', 'Aus Excel oder CSV importieren', `
+      <div id="pfStep1">
+        <p class="modal-lead">Eine Zeile pro Wein. Die Weine werden über Erzeuger und Weinname der Karte zugeordnet, vor dem Speichern prüfst du die Zuordnung.
+        Profile werden als <b>Entwurf</b> gespeichert; erst wenn du sie freigibst, sehen Mitarbeiter sie.</p>
+        <p class="m-note">Spalten (alle außer „Wein“ optional): Erzeuger, Wein, Farbe, Rebsorten, Alkohol, Körper, Säure, Tannin, Süße, Frucht, Mineralität, Holz (Zahl 1–5 oder Wort wie leicht, mittel, hoch), Aromen, Speisen (mit Komma trennen), Abgang, Trinktemperatur, Ausbau, Fachbeschreibung, Servicebeschreibung, Verkaufsargumente (mit | trennen), Empfehlung.
+        Leere Zellen bleiben „unbekannt“, es wird nichts ergänzt.</p>
+        <button type="button" class="btn-s" id="pfTpl">Vorlage herunterladen (CSV)</button>
+        <label class="m-label">Tabelle (.xlsx oder .csv)<input class="m-field" type="file" id="pfFile" accept=".xlsx,.csv,.txt,text/csv"></label>
+        <button class="m-btn" id="pfRun">Tabelle einlesen</button>
+        <div class="m-status" id="pfStatus" role="status"></div>
+      </div>
+      <div id="pfStep2" hidden>
+        <p class="modal-lead" id="pfSummary"></p>
+        <div class="review-list" id="pfReview" style="max-height:48vh"></div>
+        <label class="m-check" style="margin-top:14px"><input type="checkbox" id="pfOver"> Vorhandene Angaben überschreiben (sonst werden nur leere Felder ergänzt)</label>
+        <label class="m-check"><input type="checkbox" id="pfApprove"> Direkt freigeben (nur wenn du die Angaben schon geprüft hast)</label>
+        <div class="m-actions"><button class="m-btn secondary" id="pfBack">Zurück</button><button class="m-btn" id="pfApply">Profile speichern</button></div>
+        <div class="m-status err" id="pfErr"></div>
+      </div>`);
+    const st = (m, e)=>{ const x = $('pfStatus'); if(x){ x.textContent = m || ''; x.classList.toggle('err', !!e); } };
+    $('pfBack').onclick = ()=>{ $('pfStep1').hidden = false; $('pfStep2').hidden = true; };
+    $('pfTpl').onclick = ()=>{
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([TableParse.templateCsv()], { type: 'text/csv;charset=utf-8' }));
+      a.download = 'weinprofile-vorlage.csv'; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=> URL.revokeObjectURL(a.href), 2000);
+    };
+    $('pfRun').onclick = async ()=>{
+      const file = $('pfFile').files[0];
+      if(!file) return st('Bitte eine Excel- oder CSV-Datei auswählen.', true);
+      if(file.size > 5 * 1024 * 1024) return st('Die Datei ist größer als 5 MB.', true);
+      $('pfRun').disabled = true; st('Tabelle wird gelesen …');
+      try{
+        const res = TableParse.toProfiles(await TableParse.rowsFromFile(file));
+        renderProfileReview(res, wines); st('');
+        $('pfStep1').hidden = true; $('pfStep2').hidden = false;
+      }catch(e){ st(e.message || 'Die Tabelle konnte nicht gelesen werden.', true); }
+      finally{ const b = $('pfRun'); if(b) b.disabled = false; }
+    };
+  }
+
+  const FIELD_NAME = { color: 'Farbe', grapes: 'Rebsorten', abv: 'Alkohol', body: 'Körper', acidity: 'Säure', tannin: 'Tannin', sweetness: 'Süße', fruit: 'Frucht', minerality: 'Mineralität', oak: 'Holz',
+    aromas: 'Aromen', finish: 'Abgang', serving_temp: 'Temperatur', aging: 'Ausbau', pairing_dishes: 'Speisen', description_tech: 'Fachtext', description_service: 'Servicetext', selling_points: 'Argumente', guest_hint: 'Empfehlung' };
+
+  function renderProfileReview(res, wines){
+    const box = $('pfReview'); box.innerHTML = '';
+    let matched = 0;
+    res.items.forEach((it, idx)=>{
+      const ranked = wines.map(w=> ({ w, sc: scoreMatch(it, w) })).sort((a, b)=> b.sc - a.sc);
+      const best = ranked[0], ok = best && best.sc >= 0.5;
+      if(ok) matched++;
+      const row = document.createElement('div'); row.className = 'rev-row'; row.dataset.idx = String(idx);
+      row.style.gridTemplateColumns = '24px 1fr'; row.style.alignItems = 'start';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!ok; cb.setAttribute('aria-label', 'übernehmen'); cb.style.width = 'auto';
+      const main = document.createElement('div');
+      const title = document.createElement('div'); title.innerHTML = '<b>' + esc(it.e) + '</b> ' + esc(it.w) + ' <span class="l-sub">(Zeile ' + it.row + ')</span>';
+      const sel = document.createElement('select'); sel.style.marginTop = '6px';
+      const none = document.createElement('option'); none.value = ''; none.textContent = '– nicht zuordnen –'; sel.appendChild(none);
+      ranked.slice(0, 8).forEach(r=>{ const o = document.createElement('option'); o.value = r.w.id; o.textContent = wineName(r.w) + (r.sc >= 0.5 ? '' : '  (unsicher)'); sel.appendChild(o); });
+      sel.value = best && best.sc >= 0.34 ? best.w.id : '';
+      sel.addEventListener('change', ()=>{ cb.checked = !!sel.value; });
+      const txt = document.createElement('div'); txt.className = 'l-sub'; txt.style.fontSize = '12px'; txt.style.marginTop = '4px';
+      txt.textContent = Object.keys(it.profile).map(k=> FIELD_NAME[k] || k).join(', ');
+      main.append(title, sel, txt); row.append(cb, main); box.appendChild(row);
+    });
+    const warn = res.warnings.length ? ' Nicht lesbare Werte (bleiben leer): ' + res.warnings.slice(0, 5).map(w=> w.label + ' → ' + w.fields.map(f=> FIELD_NAME[f] || f).join('/')).join('; ') + (res.warnings.length > 5 ? ' …' : '') + '.' : '';
+    $('pfSummary').textContent = res.items.length + ' Profile erkannt, ' + matched + ' sicher zugeordnet. Unsichere Zuordnungen sind abgewählt; bitte kurz prüfen.' + warn;
+    $('pfApply').onclick = ()=> applyProfiles(res.items, wines);
+  }
+
+  function mergeProfile(old, nu, over, srcName){
+    const out = {}, prov = Object.assign({}, old.provenance || {}), today = new Date().toISOString().slice(0, 10);
+    let changed = 0;
+    for(const k of PROFILE_KEYS){
+      const ov = old[k];
+      if(!emptyVal(nu[k]) && (over || emptyVal(ov))){ out[k] = nu[k]; prov[k] = { src: srcName || 'restaurant', at: today }; changed++; }
+      else out[k] = ov == null ? '' : ov;
+    }
+    out.provenance = prov;
+    return { payload: out, changed };
+  }
+
+  async function applyProfiles(items, wines){
+    const err = $('pfErr'); err.textContent = '';
+    const over = $('pfOver').checked, approve = $('pfApprove').checked, byId = {}; wines.forEach(w=> byId[w.id] = w);
+    const jobs = [], used = new Set();
+    document.querySelectorAll('#pfReview .rev-row').forEach(row=>{
+      const cb = row.children[0], wid = row.querySelector('select').value;
+      if(!cb.checked || !wid || used.has(wid)) return;
+      used.add(wid);
+      const m = mergeProfile(byId[wid].profile || {}, items[Number(row.dataset.idx)].profile, over);
+      if(m.changed) jobs.push({ wid, payload: m.payload });
+    });
+    if(!jobs.length){ err.textContent = 'Es gibt nichts zu speichern (nichts ausgewählt oder alle Felder sind schon gefüllt).'; return; }
+    const btn = $('pfApply'); btn.disabled = true;
+    let done = 0; const fails = [];
+    try{
+      for(let i = 0; i < jobs.length; i += 4){
+        await Promise.all(jobs.slice(i, i + 4).map(async j=>{
+          try{ await Api.rpc('save_profile', { p_wine: j.wid, p: j.payload, p_approve: approve }); done++; }
+          catch(e){ fails.push(wineName(byId[j.wid]) + ': ' + e.message); }
+        }));
+        btn.textContent = 'Speichere … ' + Math.min(i + 4, jobs.length) + ' / ' + jobs.length;
+      }
+      winesChanged();
+      if(fails.length){ err.textContent = done + ' gespeichert, ' + fails.length + ' Fehler: ' + fails.slice(0, 3).join(' | '); btn.disabled = false; btn.textContent = 'Profile speichern'; if(S.tab === 'admin') Admin.show(); return; }
+      Modal.close(); toast(done + ' Profile gespeichert' + (approve ? ' und freigegeben.' : ' (Entwurf, bitte prüfen und freigeben).'));
+      if(S.tab === 'admin') await Admin.show();
+    }catch(e){ err.textContent = e.message; btn.disabled = false; btn.textContent = 'Profile speichern'; }
+  }
+
+  /* ================= KI-VORSCHLAG: Profile aus vorhandenen Notizen ================= */
+  const noteText = w=> { const n = w.notes || {}; return [n.aroma && 'Aroma: ' + n.aroma, n.taste && 'Geschmack: ' + n.taste, n.pairing && 'Passt zu: ' + n.pairing, n.details && n.details.info && 'Info: ' + n.details.info].filter(Boolean).join('\n'); };
+
+  async function openAiProfiles(){
+    const wines = await guard(()=> ensureWines(true), 'Weine laden');
+    if(!wines) return;
+    const cand = wines.filter(w=> !w.profile && noteText(w).length >= 10);
+    Modal.open('Profile aus Notizen', 'KI-Vorschlag für Wein-Profile', `
+      <div id="apStep1">
+        <p class="modal-lead">Aus vorhandenen Beschreibungstexten (Geschmacks-PDF, Notizen) leitet die KI Farbe, Skalen, Aromen und Speisen ab.
+        Sie nimmt <b>nur, was im Text steht</b>; alles andere bleibt leer. Das Ergebnis ist ein Vorschlag: du prüfst, speicherst als Entwurf und gibst frei.</p>
+        <p class="m-note"><b>${cand.length}</b> Weine mit Notizen, aber ohne Profil.${cand.length ? ' Je 15 Weine zählen als ein KI-Auslesen im Monatskontingent (ca. 2–3 Cent). Es wird nur der Beschreibungstext gesendet.' : ''}</p>
+        ${cand.length ? '<button class="m-btn" id="apRun">Vorschläge erzeugen</button>' : '<p class="l-sub">Importiere zuerst eine Geschmacks-PDF oder erfasse Notizen.</p>'}
+        <div class="m-status" id="apStatus" role="status"></div>
+      </div>
+      <div id="apStep2" hidden>
+        <p class="modal-lead" id="apSummary"></p>
+        <div class="review-list" id="apReview" style="max-height:48vh"></div>
+        <label class="m-check"><input type="checkbox" id="apApprove"> Direkt freigeben (nicht empfohlen, erst prüfen)</label>
+        <div class="m-actions"><button class="m-btn secondary" id="apBack">Zurück</button><button class="m-btn" id="apApply">Als Entwurf speichern</button></div>
+        <div class="m-status err" id="apErr"></div>
+      </div>`);
+    if(!cand.length) return;
+    const st = (m, e)=>{ const x = $('apStatus'); if(x){ x.textContent = m || ''; x.classList.toggle('err', !!e); } };
+    $('apBack').onclick = ()=>{ $('apStep1').hidden = false; $('apStep2').hidden = true; };
+    $('apRun').onclick = async ()=>{
+      $('apRun').disabled = true; const got = [];
+      try{
+        for(let i = 0; i < cand.length; i += 15){
+          st('Wird ausgewertet … ' + Math.min(i + 15, cand.length) + ' / ' + cand.length);
+          const batch = cand.slice(i, i + 15).map(w=> ({ id: w.id, label: w.label, producer: w.producer, text: noteText(w) }));
+          const res = await Api.fn('ai-profile', { restaurant_id: S.rid, wines: batch });
+          let j = null; try{ j = await res.json(); }catch(e){}
+          if(res.status === 404) throw new Error('Der KI-Dienst ist noch nicht eingerichtet (Funktion „ai-profile“, siehe Anleitung).');
+          if(!res.ok) throw new Error((j && j.error) || 'Der KI-Dienst ist gerade nicht erreichbar.');
+          (j.profiles || []).forEach(p=>{ const w = cand.find(x=> x.id === (p && p.id)); const clean = TableParse.sanitizeProfile(p); if(w && Object.keys(clean).length) got.push({ w, profile: clean }); });
+        }
+        if(!got.length) throw new Error('Aus den Texten konnten keine Angaben abgeleitet werden.');
+        renderAiReview(got); st('');
+        $('apStep1').hidden = true; $('apStep2').hidden = false;
+      }catch(e){
+        if(got.length){ renderAiReview(got); $('apStep1').hidden = true; $('apStep2').hidden = false; $('apErr').textContent = 'Teilergebnis: ' + e.message; }
+        else st(e.message, true);
+      }finally{ const b = $('apRun'); if(b) b.disabled = false; }
+    };
+  }
+
+  function renderAiReview(got){
+    const box = $('apReview'); box.innerHTML = '';
+    got.forEach((g, idx)=>{
+      const row = document.createElement('div'); row.className = 'rev-row'; row.dataset.idx = String(idx);
+      row.style.gridTemplateColumns = '24px 1fr'; row.style.alignItems = 'start';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = true; cb.style.width = 'auto'; cb.setAttribute('aria-label', 'übernehmen');
+      const main = document.createElement('div');
+      const t = document.createElement('div'); t.innerHTML = '<b>' + esc(g.w.producer) + '</b> ' + esc(g.w.label);
+      const facts = document.createElement('div'); facts.className = 'l-sub'; facts.style.fontSize = '12px'; facts.style.marginTop = '4px';
+      facts.textContent = Object.keys(g.profile).map(k=> (FIELD_NAME[k] || k) + ': ' + (Array.isArray(g.profile[k]) ? g.profile[k].join(', ') : g.profile[k])).join(' · ');
+      const src = document.createElement('div'); src.className = 'l-sub'; src.style.fontSize = '12px'; src.style.marginTop = '4px'; src.style.opacity = '.7';
+      src.textContent = 'Text: ' + noteText(g.w).replace(/\n/g, ' · ').slice(0, 220);
+      main.append(t, facts, src); row.append(cb, main); box.appendChild(row);
+    });
+    $('apSummary').textContent = got.length + ' Vorschläge. Bitte mit dem Originaltext vergleichen; abgewählte Weine werden nicht gespeichert.';
+    $('apApply').onclick = async ()=>{
+      const err = $('apErr'); err.textContent = '';
+      const approve = $('apApprove').checked, jobs = [];
+      box.querySelectorAll('.rev-row').forEach(row=>{
+        if(!row.children[0].checked) return;
+        const g = got[Number(row.dataset.idx)]; const m = mergeProfile({}, g.profile, true, 'ai');
+        if(m.changed) jobs.push({ wid: g.w.id, payload: m.payload });
+      });
+      if(!jobs.length){ err.textContent = 'Nichts ausgewählt.'; return; }
+      $('apApply').disabled = true; let done = 0; const fails = [];
+      for(let i = 0; i < jobs.length; i += 4){
+        await Promise.all(jobs.slice(i, i + 4).map(async j=>{ try{ await Api.rpc('save_profile', { p_wine: j.wid, p: j.payload, p_approve: approve }); done++; }catch(e){ fails.push(e.message); } }));
+      }
+      winesChanged();
+      if(fails.length){ err.textContent = done + ' gespeichert, ' + fails.length + ' Fehler: ' + fails[0]; $('apApply').disabled = false; return; }
+      Modal.close(); toast(done + ' Profile als ' + (approve ? 'freigegeben' : 'Entwurf') + ' gespeichert (Herkunft: KI-Vorschlag).');
+      if(S.tab === 'admin') await Admin.show();
+    };
+  }
+
+  return { open, openNotes, openProfiles, openAiProfiles };
 })();
 
 /* ---- app.js ---- */
