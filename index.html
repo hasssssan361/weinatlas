@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' https://*.supabase.co https://api.anthropic.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co https://api.anthropic.com; base-uri 'none'; form-action 'none'">
 <title>Weinatlas</title>
 <style>
 /* Schriften werden selbst ausgeliefert (Ordner fonts/), keine Verbindung zu Google-Servern (DSGVO) */
@@ -420,6 +420,16 @@ footer{text-align:center;color:var(--parchment-dim);font-size:12px;margin-top:40
 .s-feat{border-color:var(--gold);margin-bottom:16px;}
 .s-list{margin:10px 0 0;padding-left:20px;font-size:14px;line-height:1.6;}
 
+/* Flasche & Lagerort */
+.bottle-box{width:96px;height:144px;border:1px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#fff1;font-size:12px;color:var(--parchment-dim);flex:none;}
+.bottle-box img{max-width:100%;max-height:100%;object-fit:contain;}
+.s-find{display:flex;gap:14px;align-items:center;margin:10px 0 4px;}
+.s-bottle{width:54px;height:96px;flex:none;border-radius:8px;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center;transition:width .2s,height .2s;}
+.s-bottle img{max-width:100%;max-height:100%;object-fit:contain;}
+.s-card.open .s-bottle{width:140px;height:250px;}
+.s-findtxt{display:flex;flex-direction:column;gap:4px;font-size:14px;}
+.s-findtxt b{font-size:16px;color:var(--gold-bright);}
+
 
 </style>
 </head>
@@ -537,6 +547,7 @@ const BORDER_NAME = {
 let DATA = {};     // { Land: { bearing, dist, borderKey, regions:{ Gebiet:{lat,lon,producers,lagen?} } } }
 let SHAPES = {};   // { Land: { Gebiet: [ [[lat,lon],...], ... ] } }
 const esc = s => String(s==null ? '' : s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CLOSURES = { korken: 'Korken', schraub: 'Schraubverschluss', glas: 'Glasverschluss', kronkorken: 'Kronkorken', sonstige: 'sonstiger Verschluss' };
 function fmtPrice(p){
   if(p==null || p==='') return '–';
   const n = Number(p);
@@ -1201,6 +1212,36 @@ const Api = (function(){
         headers: { 'apikey': CONFIG.key, 'authorization': 'Bearer ' + session.access_token, 'content-type': 'application/json' },
         body: JSON.stringify(body)
       });
+    },
+    /* Datei-Speicher (Supabase Storage): Flaschenbilder im öffentlichen Bucket "flaschen" */
+    publicUrl(bucket, path){ return CONFIG.url + '/storage/v1/object/public/' + bucket + '/' + path.split('/').map(encodeURIComponent).join('/'); },
+    async upload(bucket, path, blob){
+      if(!session) throw new Error('Nicht angemeldet.');
+      if(session.expires_at - Date.now() < 60000) await refresh();
+      let res;
+      try{
+        res = await fetch(CONFIG.url + '/storage/v1/object/' + bucket + '/' + path, {
+          method: 'POST',
+          headers: { 'apikey': CONFIG.key, 'authorization': 'Bearer ' + session.access_token, 'content-type': blob.type || 'image/jpeg', 'x-upsert': 'true' },
+          body: blob
+        });
+      }catch(e){ throw new Error('Keine Verbindung zum Server. Internet prüfen.'); }
+      if(!res.ok){
+        let m = 'Fehler ' + res.status; try{ const j = await res.json(); m = j.message || j.error || m; }catch(e){}
+        if(res.status === 404 || /bucket/i.test(m)) m = 'Der Bildspeicher ist noch nicht eingerichtet (Migration 006 ausführen).';
+        else if(res.status === 403 || /security|policy/i.test(m)) m = 'Dafür fehlt die Berechtigung.';
+        throw new Error(m);
+      }
+    },
+    async removeFile(bucket, path){
+      if(!session) return;
+      try{
+        await fetch(CONFIG.url + '/storage/v1/object/' + bucket, {
+          method: 'DELETE',
+          headers: { 'apikey': CONFIG.key, 'authorization': 'Bearer ' + session.access_token, 'content-type': 'application/json' },
+          body: JSON.stringify({ prefixes: [path] })
+        });
+      }catch(e){ /* Aufräumen ist Nebensache */ }
     }
   };
 })();
@@ -1728,6 +1769,19 @@ const Search = (function(){
     return out.length ? '<div class="s-chips">' + out.map(c=> `<span>${esc(c)}</span>`).join('') + '</div>' : '';
   }
 
+  /* Flaschenbild, Lagerort und Verschluss: damit Mitarbeiter die Flasche im Keller schnell finden */
+  function findRow(w){
+    const clos = [w.closure && CLOSURES[w.closure], w.closure_note].filter(Boolean).join(', ');
+    if(!w.image_path && !w.storage_location && !clos) return '';
+    return `<div class="s-find">
+      ${w.image_path ? `<div class="s-bottle"><img src="${esc(Api.publicUrl('flaschen', w.image_path))}" alt="Flasche ${esc(w.label)}" loading="lazy"></div>` : ''}
+      <div class="s-findtxt">
+        ${w.storage_location ? `<div><span class="l-sub">Lagerort</span> <b>${esc(w.storage_location)}</b></div>` : ''}
+        ${clos ? `<div><span class="l-sub">Verschluss</span> ${esc(clos)}</div>` : ''}
+      </div>
+    </div>`;
+  }
+
   function card(r){
     const w = r.wine, scored = r.score != null;
     const pitch = SearchCore.pitch(w);
@@ -1738,6 +1792,7 @@ const Search = (function(){
         <div class="s-price">${fmtPrice(w.price)}</div>
       </div>
       ${scored ? `<div class="s-score"><div class="bar"><i style="width:${r.score}%"></i></div><b>${r.score} % Passung</b><span>Datenlage ${Math.round(r.known * 100)} %</span></div>` : ''}
+      ${findRow(w)}
       ${chips(w)}
       ${scored ? `<div class="s-why">${esc(SearchCore.explain(r))}</div>` : ''}
       ${pitch ? `<div class="s-pitch">„${esc(pitch)}“</div>` : ''}
@@ -2298,6 +2353,23 @@ const Admin = (function(){
         <label class="m-label">Kategorie (optional)<input class="m-field" id="eCat" maxlength="40" placeholder="z. B. Weißwein, Rotwein, Champagner" value="${esc(w && w.category || '')}"></label>
         <label class="m-check" style="margin-top:26px"><input type="checkbox" id="eActive" ${!w || w.is_active ? 'checked' : ''}> auf der Karte zeigen</label>
       </div>
+      <h3 style="font-family:'Fraunces',serif;font-weight:500;margin:20px 0 4px">Flasche &amp; Lagerort <span class="badge">für Suche und Service</span></h3>
+      <div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
+        <div id="eImgBox" class="bottle-box">${w && w.image_path ? `<img src="${esc(Api.publicUrl('flaschen', w.image_path))}" alt="Flasche">` : '<span>kein Bild</span>'}</div>
+        <div style="flex:1;min-width:200px">
+          <label class="m-label">Flaschenbild (Foto oder Datei)<input class="m-field" type="file" id="eImg" accept="image/*"></label>
+          <button type="button" class="btn-s" id="eImgDel" ${w && w.image_path ? '' : 'hidden'}>Bild entfernen</button>
+          <div class="l-sub" style="margin-top:6px">Wird vor dem Hochladen verkleinert. Tipp: Flasche hochkant vor ruhigem Hintergrund fotografieren.</div>
+        </div>
+      </div>
+      <div class="m-grid">
+        <label class="m-label">Lagerort<input class="m-field" id="eLoc" maxlength="40" placeholder="z. B. Chambrer 1 oder 112" value="${esc(w && w.storage_location || '')}"></label>
+        <label class="m-label">Verschluss<select class="m-select" id="eClos">
+          <option value="">– unbekannt –</option>
+          ${Object.entries(CLOSURES).map(([k, v])=> `<option value="${k}" ${w && w.closure === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+        </select></label>
+      </div>
+      <label class="m-label">Aussehen des Flaschenkopfs (optional, für das Finden im Regal)<input class="m-field" id="eClosNote" maxlength="60" placeholder="z. B. goldene Kapsel, schwarzes Wachs" value="${esc(w && w.closure_note || '')}"></label>
       <h3 style="font-family:'Fraunces',serif;font-weight:500;margin:20px 0 4px">Geschmack &amp; Wissen <span class="badge">für die Lern-App</span></h3>
       <label class="m-label">Aromen<textarea class="m-field" id="nAroma" maxlength="600">${esc(n.aroma || '')}</textarea></label>
       <label class="m-label">Geschmack / Stil<textarea class="m-field" id="nTaste" maxlength="600">${esc(n.taste || '')}</textarea></label>
@@ -2319,9 +2391,21 @@ const Admin = (function(){
     };
     $('eRegion').onchange = fillSites; fillSites();
     $('eCancel').onclick = Modal.close;
+    let newImg = null, delImg = false, previewUrl = null;
+    const showImg = src=>{ $('eImgBox').innerHTML = src ? `<img src="${esc(src)}" alt="Flasche">` : '<span>kein Bild</span>'; };
+    $('eImg').onchange = async ()=>{
+      const f = $('eImg').files[0]; if(!f) return;
+      $('eErr').textContent = '';
+      try{
+        newImg = await shrinkImage(f); delImg = false;
+        if(previewUrl) URL.revokeObjectURL(previewUrl);
+        previewUrl = URL.createObjectURL(newImg); showImg(previewUrl); $('eImgDel').hidden = false;
+      }catch(e){ $('eErr').textContent = e.message; $('eImg').value = ''; }
+    };
+    $('eImgDel').onclick = ()=>{ newImg = null; delImg = !!(w && w.image_path); $('eImg').value = ''; showImg(''); $('eImgDel').hidden = true; };
     if(w) $('eDel').onclick = async ()=>{
       if(!confirm(`„${w.label}“ wirklich löschen?`)) return;
-      await guard(async ()=>{ await Api.rpc('delete_wine', { p_wine: w.id }); winesChanged(); Modal.close(); toast('Wein gelöscht.'); await show(); });
+      await guard(async ()=>{ await Api.rpc('delete_wine', { p_wine: w.id }); if(w.image_path) Api.removeFile('flaschen', w.image_path); winesChanged(); Modal.close(); toast('Wein gelöscht.'); await show(); });
     };
     $('eSave').onclick = async ()=>{
       const err = $('eErr'); err.textContent = '';
@@ -2348,10 +2432,43 @@ const Admin = (function(){
         if(notes.aroma.trim() || notes.taste.trim() || notes.pairing.trim() || (w && w.notes)){
           await Api.rpc('save_note', { p_wine: wid, p: notes });
         }
+        const extras = { storage_location: $('eLoc').value.trim(), closure: $('eClos').value, closure_note: $('eClosNote').value.trim() };
+        const was = { storage_location: (w && w.storage_location) || '', closure: (w && w.closure) || '', closure_note: (w && w.closure_note) || '' };
+        let changed = Object.keys(extras).some(k=> extras[k] !== was[k]);
+        if(newImg){
+          $('eSave').textContent = 'Bild wird hochgeladen …';
+          const path = S.rid + '/' + wid + '-' + Date.now() + '.jpg';
+          await Api.upload('flaschen', path, newImg);
+          extras.image_path = path; changed = true;
+        }else if(delImg){ extras.image_path = ''; changed = true; }
+        if(changed){
+          try{ await Api.rpc('set_wine_extras', { p_wine: wid, p: extras }); }
+          catch(e){ throw new Error(/set_wine_extras|function/i.test(e.message) ? 'Lagerort/Bild konnten nicht gespeichert werden: Migration 006 ist noch nicht ausgeführt.' : e.message); }
+          if((newImg || delImg) && w && w.image_path) Api.removeFile('flaschen', w.image_path);
+        }
+        if(previewUrl) URL.revokeObjectURL(previewUrl);
         winesChanged(); Modal.close(); toast('Gespeichert.'); await show();
       }catch(e){ err.textContent = e.message; }
-      finally{ const b = $('eSave'); if(b) b.disabled = false; }
+      finally{ const b = $('eSave'); if(b){ b.disabled = false; b.textContent = 'Speichern'; } }
     };
+  }
+
+  /* Foto verkleinern (längste Seite max. 1000 px, JPEG): spart Speicher und Datenvolumen */
+  async function shrinkImage(file){
+    if(!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)) throw new Error('Bitte ein Bild auswählen (JPG, PNG oder WebP).');
+    if(file.size > 25 * 1024 * 1024) throw new Error('Das Bild ist größer als 25 MB.');
+    let src;
+    try{ src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+    catch(e){
+      src = await new Promise((res, rej)=>{ const i = new Image(); i.onload = ()=> res(i); i.onerror = ()=> rej(new Error('Das Bild konnte nicht gelesen werden. Bitte als JPG oder PNG speichern (iPhone: Einstellungen → Kamera → Formate → „Maximale Kompatibilität“).')); i.src = URL.createObjectURL(file); });
+    }
+    const max = 1000, sc = Math.min(1, max / Math.max(src.width, src.height));
+    const c = document.createElement('canvas'); c.width = Math.round(src.width * sc); c.height = Math.round(src.height * sc);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(src, 0, 0, c.width, c.height);
+    const blob = await new Promise(r=> c.toBlob(r, 'image/jpeg', 0.82));
+    if(!blob) throw new Error('Das Bild konnte nicht umgewandelt werden.');
+    if(blob.size > 2 * 1024 * 1024) throw new Error('Das Bild ist auch verkleinert noch zu groß.');
+    return blob;
   }
 
   /* ---------- Team (nur Inhaber) ---------- */
