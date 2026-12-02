@@ -3403,7 +3403,7 @@ Regeln:
       <div id="apStep1">
         <p class="modal-lead">Aus vorhandenen Beschreibungstexten (Geschmacks-PDF, Notizen) leitet die KI Farbe, Skalen, Aromen und Speisen ab.
         Sie nimmt <b>nur, was im Text steht</b>; alles andere bleibt leer. Das Ergebnis ist ein Vorschlag: du prüfst, speicherst als Entwurf und gibst frei.</p>
-        <p class="m-note"><b>${cand.length}</b> Weine mit Notizen, aber ohne Profil.${cand.length ? ' Je 15 Weine zählen als ein KI-Auslesen im Monatskontingent (ca. 2–3 Cent). Es wird nur der Beschreibungstext gesendet.' : ''}</p>
+        <p class="m-note"><b>${cand.length}</b> Weine mit Notizen, aber ohne Profil.${cand.length ? ' Je 40 Weine zählen als ein KI-Auslesen im Monatskontingent (ca. 6–8 Cent je Block). Es wird nur der Beschreibungstext gesendet.' : ''}</p>
         ${cand.length ? '<button class="m-btn" id="apRun">Vorschläge erzeugen</button>' : '<p class="l-sub">Importiere zuerst eine Geschmacks-PDF oder erfasse Notizen.</p>'}
         <div class="m-status" id="apStatus" role="status"></div>
       </div>
@@ -3420,9 +3420,9 @@ Regeln:
     $('apRun').onclick = async ()=>{
       $('apRun').disabled = true; const got = [];
       try{
-        for(let i = 0; i < cand.length; i += 15){
-          st('Wird ausgewertet … ' + Math.min(i + 15, cand.length) + ' / ' + cand.length);
-          const batch = cand.slice(i, i + 15).map(w=> ({ id: w.id, label: w.label, producer: w.producer, text: noteText(w) }));
+        for(let i = 0; i < cand.length; i += 40){
+          st('Wird ausgewertet … ' + Math.min(i + 40, cand.length) + ' / ' + cand.length);
+          const batch = cand.slice(i, i + 40).map(w=> ({ id: w.id, label: w.label, producer: w.producer, text: noteText(w) }));
           const res = await Api.fn('ai-profile', { restaurant_id: S.rid, wines: batch });
           let j = null; try{ j = await res.json(); }catch(e){}
           if(res.status === 404) throw new Error('Der KI-Dienst ist noch nicht eingerichtet (Funktion „ai-profile“, siehe Anleitung).');
