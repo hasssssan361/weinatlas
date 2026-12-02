@@ -2148,6 +2148,7 @@ const Admin = (function(){
       $('admList').addEventListener('click', e=>{
         const b = e.target.closest('[data-edit]'); if(b) return edit(b.dataset.edit);
         const p = e.target.closest('[data-prof]'); if(p) return profileEdit(p.dataset.prof);
+        if(e.target.closest('[data-approveall]')) return approveAll();
         const f = e.target.closest('[data-feat]');
         if(f) guard(async ()=>{
           const id = f.dataset.feat, off = featuredId === id;
@@ -2208,6 +2209,24 @@ const Admin = (function(){
     box.querySelectorAll('[data-setup]').forEach(b=> b.onclick = ()=> $(b.dataset.setup).click());
   }
 
+  /* Alle Profil-Entwürfe des Restaurants auf einmal freigeben (nach Bestätigung) */
+  async function approveAll(){
+    const ids = (S.wines || []).filter(w=> w.profile && w.profile.status === 'draft').map(w=> w.id);
+    if(!ids.length) return;
+    if(!confirm(ids.length + ' Profil-Entwürfe freigeben? Mitarbeiter sehen sie danach in Suche und Lernen. Bitte vorher stichprobenartig prüfen.')) return;
+    const btn = document.querySelector('[data-approveall]'); if(btn) btn.disabled = true;
+    let done = 0; const fails = [];
+    for(let i = 0; i < ids.length; i += 4){
+      await Promise.all(ids.slice(i, i + 4).map(async id=>{
+        try{ await Api.rpc('set_profile_status', { p_wine: id, p_approved: true }); done++; }catch(e){ fails.push(e.message); }
+      }));
+      if(btn) btn.textContent = 'Gebe frei … ' + Math.min(i + 4, ids.length) + ' / ' + ids.length;
+    }
+    winesChanged();
+    toast(done + ' Profile freigegeben' + (fails.length ? ', ' + fails.length + ' Fehler: ' + fails[0] : '.'), !!fails.length);
+    await show();
+  }
+
   function renderList(){
     const list = S.wines || [];
     const q = filter.q.trim().toLowerCase();
@@ -2220,11 +2239,13 @@ const Admin = (function(){
       return [w.label, w.producer, w.country, w.region, w.origin_country, w.origin_region, w.site].some(v=> v && String(v).toLowerCase().includes(q));
     });
     const box = $('admList');
+    const drafts = list.filter(w=> w.profile && w.profile.status === 'draft').length;
+    const bar = drafts ? `<div class="card" style="padding:10px 16px;margin-bottom:12px"><div class="team-row" style="border:none;padding:0"><span class="grow"><b>${drafts}</b> Profil${drafts === 1 ? '' : 'e'} als Entwurf <span class="l-sub">· für Mitarbeiter noch nicht sichtbar</span></span><button class="btn-s" data-approveall="1">Alle Entwürfe freigeben</button></div></div>` : '';
     if(!list.length){
       box.innerHTML = '<div class="adm-empty">Noch keine Weine. Importiere eine Weinkarte als PDF oder füge einen Wein hinzu.</div>'; return;
     }
-    if(!rows.length){ box.innerHTML = '<div class="adm-empty">Keine Treffer.</div>'; return; }
-    box.innerHTML = `<table class="wtable"><thead><tr>
+    if(!rows.length){ box.innerHTML = bar + '<div class="adm-empty">Keine Treffer.</div>'; return; }
+    box.innerHTML = bar + `<table class="wtable"><thead><tr>
         <th>Wein</th><th>Herkunft</th><th class="num" style="text-align:right">Preis</th><th class="hide-s">Profil</th><th></th></tr></thead><tbody>`
       + rows.map(w=> `<tr class="${w.is_active ? '' : 'off'}">
           <td>${esc(w.label)}<span class="sub">${esc(w.producer)}${w.is_active ? '' : '<span class="badge">ausgeblendet</span>'}</span></td>
