@@ -2852,13 +2852,15 @@ Regeln:
 Erfasse zu JEDEM Wein, der beschrieben wird, die Angaben aus dem PDF.
 
 Antworte AUSSCHLIESSLICH mit einem JSON-Objekt, ohne Erklärtext und ohne Markdown-Codeblock, in genau dieser Form:
-{"weine":[{"e":"Erzeuger","w":"Bezeichnung des Weins","aroma":"…","geschmack":"…","passt":"…","info":"…"}]}
+{"weine":[{"e":"Erzeuger","w":"Bezeichnung des Weins","aroma":"…","geschmack":"…","passt":"…","info":"…","profil":{"color":"rot|weiss|rose|schaum|orange|suess","grapes":["…"],"body":1-5,"acidity":1-5,"tannin":1-5,"sweetness":1-5,"fruit":1-5,"minerality":1-5,"oak":1-5,"aromas":["…"],"pairing_dishes":["…"],"finish":"…"}}]}
 
 Regeln:
 - "e": Erzeuger bzw. Weingut, "w": Bezeichnung des Weins (Jahrgang, Lage, Rebsorte soweit angegeben), jeweils so wie im PDF.
 - "aroma": Duft und Aromen; "geschmack": Geschmack, Stil, Struktur; "passt": Speiseempfehlungen; "info": sonstiges Wissenswertes (Region, Ausbau, Besonderheiten).
 - Nur Angaben verwenden, die im PDF stehen. Nichts erfinden, nichts ergänzen. Fehlt eine Angabe: leerer Text "".
 - Kurz und sachlich auf Deutsch, ggf. wörtlich aus dem PDF übernehmen.
+- "profil": strukturiertes Geschmacksprofil, NUR aus dem Text dieses Weins abgeleitet. Fehlt eine Angabe, lass den Schlüssel WEG. Niemals raten, nichts aus allgemeinem Weinwissen ergänzen.
+- Skalen 1 = sehr niedrig/leicht/trocken, 3 = mittel, 5 = sehr hoch/kräftig/süß; nur setzen, wenn der Text es klar hergibt (z. B. "kraftvoll" = Körper 4, "lebendige Säure" = Säure 4, "trocken" = Süße 1). "aromas" und "pairing_dishes": kurze deutsche Begriffe aus dem Text.
 - Reihenfolge wie im PDF.${after ? `
 - WICHTIG: Ein Teil ist schon erfasst. Beginne erst NACH dem Wein „${after}“ (dieser und alle davor stehenden Weine entfallen) und liefere alle restlichen Weine.` : ''}`;
   }
@@ -2885,8 +2887,8 @@ Regeln:
     const r = jsonLenient(text, cut || text.includes(CUT_MARK)); const obj = r.obj;
     if(!Array.isArray(obj.weine)) throw new Error('Die Antwort hatte nicht das erwartete Format.');
     const str = v=> String(v == null ? '' : v).trim();
-    const items = obj.weine.map(w=> ({ e: str(w.e), w: str(w.w), aroma: str(w.aroma), taste: str(w.geschmack), pairing: str(w.passt), info: str(w.info) }))
-      .filter(x=> x.w && (x.aroma || x.taste || x.pairing || x.info));
+    const items = obj.weine.map(w=> ({ e: str(w.e), w: str(w.w), aroma: str(w.aroma), taste: str(w.geschmack), pairing: str(w.passt), info: str(w.info), profile: TableParse.sanitizeProfile(w.profil && typeof w.profil === 'object' ? w.profil : {}) }))
+      .filter(x=> x.w && (x.aroma || x.taste || x.pairing || x.info || Object.keys(x.profile).length));
     if(!items.length) throw new Error('Es wurden keine Beschreibungen erkannt.');
     const lastRaw = obj.weine[obj.weine.length - 1] || {};
     items.cut = r.cut; items.last = (str(lastRaw.e) + ' ' + str(lastRaw.w)).trim();
@@ -3188,7 +3190,8 @@ Regeln:
     Modal.open('Geschmacksnotizen', 'Beschreibungs-PDF importieren', `
       <div id="nStep1">
         <p class="modal-lead">PDF mit Geschmacksbeschreibungen auswählen (z. B. die zweite Karte mit Aromen, Stil und Speiseempfehlungen).
-        Die Beschreibungen werden den Weinen der Karte zugeordnet; vor dem Speichern prüfst du die Zuordnung.</p>
+        Die Beschreibungen werden den Weinen der Karte zugeordnet; vor dem Speichern prüfst du die Zuordnung.
+        Aus den Texten werden im selben Durchgang auch die Profile (Skalen, Aromen, Speisen) als <b>Entwurf</b> vorgeschlagen, ein zweites KI-Auslesen ist nicht nötig.</p>
         <label class="m-label">PDF (bis 20 MB)<input class="m-field" type="file" id="nFile" accept="application/pdf,.pdf"></label>
         <label class="m-label">Eigener Anthropic-API-Key (optional)
           <input class="m-field" type="password" id="nKey" placeholder="sk-ant-… (leer = automatischer Server-Dienst)" autocomplete="off" value="${esc(savedKey)}"></label>
@@ -3252,7 +3255,7 @@ Regeln:
   async function applyNotes(items, wines){
     const err = $('nErr'); err.textContent = '';
     const over = $('nOver').checked, byId = {}; wines.forEach(w=> byId[w.id] = w);
-    const notes = []; const used = new Set();
+    const notes = [], pjobs = []; const used = new Set();
     document.querySelectorAll('#nReview .rev-row').forEach(row=>{
       const cb = row.children[0], wid = row.querySelector('select').value;
       if(!cb.checked || !wid || used.has(wid)) return;
@@ -3261,12 +3264,18 @@ Regeln:
       const pick = (nu, ol)=> over ? (nu || ol || '') : (ol || nu || '');
       notes.push({ wine_id: wid, aroma: pick(it.aroma, old.aroma), taste: pick(it.taste, old.taste), pairing: pick(it.pairing, old.pairing),
                    details: { info: it.info || ((old.details || {}).info) || '' } });
+      if(it.profile && Object.keys(it.profile).length){ const m = mergeProfile(byId[wid].profile || {}, it.profile, over, 'ai'); if(m.changed) pjobs.push({ wid, payload: m.payload }); }
     });
     if(!notes.length){ err.textContent = 'Es ist nichts zum Speichern ausgewählt.'; return; }
     $('nApply').disabled = true;
     try{
       const n = await Api.rpc('import_notes', { p_restaurant: S.rid, p_notes: notes });
-      winesChanged(); Modal.close(); toast(n + ' Notizen gespeichert.');
+      let pd = 0, pf = 0;
+      for(let i = 0; i < pjobs.length; i += 4){
+        await Promise.all(pjobs.slice(i, i + 4).map(async j=>{ try{ await Api.rpc('save_profile', { p_wine: j.wid, p: j.payload, p_approve: false }); pd++; }catch(e){ pf++; } }));
+      }
+      winesChanged(); Modal.close();
+      toast(n + ' Notizen gespeichert' + (pd ? ', ' + pd + ' Profile als Entwurf (bitte prüfen und freigeben)' : '') + (pf ? ', ' + pf + ' Profile konnten nicht gespeichert werden' : '') + '.');
       if(S.tab === 'admin') await Admin.show();
     }catch(e){ err.textContent = e.message; }
     finally{ const b = $('nApply'); if(b) b.disabled = false; }
