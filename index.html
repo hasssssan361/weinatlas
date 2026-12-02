@@ -1536,7 +1536,8 @@ const Search = (function(){
   const root = ()=> $('viewSearch');
   let crit = {}, shown = 20, featured = null;
 
-  function reset(){ crit = { important: {} }; shown = 20; root().innerHTML = ''; }
+  let showZero = false;   // Weine mit 0 % Passung standardmäßig ausblenden
+  function reset(){ crit = { important: {} }; shown = 20; showZero = false; root().innerHTML = ''; }
 
   const originOf = w=> [w.region || w.origin_region, w.country || w.origin_country].filter(Boolean).join(', ');
 
@@ -1622,6 +1623,7 @@ const Search = (function(){
     r.querySelector('#sReset').onclick = ()=>{ reset(); build(); };
     r.querySelector('#sRes').onclick = e=>{
       if(e.target.closest('#sMore')){ shown += 20; run(); }
+      if(e.target.closest('#sZero')){ showZero = !showZero; run(); return; }
       const c = e.target.closest('.s-card'); if(c && !e.target.closest('a,button')) c.classList.toggle('open');
     };
     fillCountries(); run();
@@ -1630,7 +1632,7 @@ const Search = (function(){
 
   /* Kriterien in die Eingabefelder übernehmen */
   function applyCrit(c){
-    crit = c; shown = 20;
+    crit = c; shown = 20; showZero = false;
     const set = (id, v)=>{ const el = $(id); if(el) el.value = v == null ? '' : v; };
     set('sQ', ''); set('sPrice', c.priceMax); set('sGrape', c.grape); set('sAroma', c.aroma); set('sFood', c.food);
     root().querySelectorAll('#sColors button').forEach(b=> b.classList.toggle('on', (b.dataset.color || '') === (c.color || '')));
@@ -1747,12 +1749,18 @@ const Search = (function(){
     const res = $('sRes'); if(!res) return;
     const wines = S.wines || [];
     const active = SearchCore.isActive(crit);
-    const out = SearchCore.search(wines, crit);
+    const all = SearchCore.search(wines, crit);
+    // 0 % = kein einziger Wunsch erfüllt (abweichend oder nicht hinterlegt): ausblenden, auf Wunsch einblenden
+    const zero = active ? all.filter(r=> r.score === 0) : [];
+    const out = showZero ? all : all.filter(r=> !(active && r.score === 0));
+    const noData = zero.filter(r=> r.known === 0).length;
+    const zeroBtn = zero.length ? `<div class="l-actions"><button class="btn-s" id="sZero">${showZero ? 'Weine mit 0 % wieder ausblenden' : zero.length + ' Wein' + (zero.length === 1 ? '' : 'e') + ' mit 0 % ausgeblendet' + (noData ? ' (davon ' + noData + ' ohne hinterlegte Angaben)' : '') + ' – anzeigen'}</button></div>` : '';
     $('sCount').textContent = !wines.length ? 'Noch keine Weine vorhanden.' :
-      (active ? out.length + ' passende' + (out.length === 1 ? 'r Wein' : ' Weine') : out.length + ' Weine im Sortiment — Wünsche eingeben, um zu sortieren');
-    if(!out.length){ res.innerHTML = '<div class="adm-empty">Kein Wein passt zu diesen Wünschen. Einzelne Wünsche lockern?</div>'; return; }
+      (active ? (all.length - zero.length) + ' passende' + (all.length - zero.length === 1 ? 'r Wein' : ' Weine') : out.length + ' Weine im Sortiment — Wünsche eingeben, um zu sortieren');
+    if(!out.length){ res.innerHTML = '<div class="adm-empty">Kein Wein passt zu diesen Wünschen. Einzelne Wünsche lockern?</div>' + zeroBtn; return; }
     res.innerHTML = out.slice(0, shown).map(card).join('')
-      + (out.length > shown ? `<div class="l-actions"><button class="m-btn secondary" id="sMore">Mehr anzeigen (${out.length - shown})</button></div>` : '');
+      + (out.length > shown ? `<div class="l-actions"><button class="m-btn secondary" id="sMore">Mehr anzeigen (${out.length - shown})</button></div>` : '')
+      + zeroBtn;
   }
 
   return { show, reset };
