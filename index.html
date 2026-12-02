@@ -2859,6 +2859,7 @@ Regeln:
 - "aroma": Duft und Aromen; "geschmack": Geschmack, Stil, Struktur; "passt": Speiseempfehlungen; "info": sonstiges Wissenswertes (Region, Ausbau, Besonderheiten).
 - Nur Angaben verwenden, die im PDF stehen. Nichts erfinden, nichts ergänzen. Fehlt eine Angabe: leerer Text "".
 - Kurz und sachlich auf Deutsch, ggf. wörtlich aus dem PDF übernehmen.
+- "grapes" (Rebsorten): NUR Sorten, die im Text dieses Weins wörtlich genannt werden. Niemals aus Weinname, Stil, Region oder allgemeinem Weinwissen erschließen (auch nicht bei bekannten Champagnern oder Cuvées); steht keine Sorte im Text, lass "grapes" WEG.
 - "profil": strukturiertes Geschmacksprofil, NUR aus dem Text dieses Weins abgeleitet. Fehlt eine Angabe, lass den Schlüssel WEG. Niemals raten, nichts aus allgemeinem Weinwissen ergänzen.
 - Skalen 1 = sehr niedrig/leicht/trocken, 3 = mittel, 5 = sehr hoch/kräftig/süß; nur setzen, wenn der Text es klar hergibt (z. B. "kraftvoll" = Körper 4, "lebendige Säure" = Säure 4, "trocken" = Süße 1). "aromas" und "pairing_dishes": kurze deutsche Begriffe aus dem Text.
 - Reihenfolge wie im PDF.${after ? `
@@ -2883,11 +2884,20 @@ Regeln:
     throw new Error('Die Antwort war kein gültiges JSON.');
   }
 
+  /* Harte Sperre: Rebsorten nur behalten, wenn sie im Quelltext des Weins tatsächlich vorkommen (die KI ergänzt sonst gern aus eigenem Wissen) */
+  function groundGrapes(profile, sourceText){
+    if(!profile || !Array.isArray(profile.grapes)) return profile;
+    const hay = ' ' + norm(sourceText) + ' ';
+    const keep = profile.grapes.filter(g=> { const n = norm(g); return n && hay.includes(' ' + n + ' '); });
+    if(keep.length) profile.grapes = keep; else delete profile.grapes;
+    return profile;
+  }
+
   function parseNotesJson(text, cut){
     const r = jsonLenient(text, cut || text.includes(CUT_MARK)); const obj = r.obj;
     if(!Array.isArray(obj.weine)) throw new Error('Die Antwort hatte nicht das erwartete Format.');
     const str = v=> String(v == null ? '' : v).trim();
-    const items = obj.weine.map(w=> ({ e: str(w.e), w: str(w.w), aroma: str(w.aroma), taste: str(w.geschmack), pairing: str(w.passt), info: str(w.info), profile: TableParse.sanitizeProfile(w.profil && typeof w.profil === 'object' ? w.profil : {}) }))
+    const items = obj.weine.map(w=> ({ e: str(w.e), w: str(w.w), aroma: str(w.aroma), taste: str(w.geschmack), pairing: str(w.passt), info: str(w.info), profile: groundGrapes(TableParse.sanitizeProfile(w.profil && typeof w.profil === 'object' ? w.profil : {}), [w.e, w.w, w.aroma, w.geschmack, w.passt, w.info].join(' ')) }))
       .filter(x=> x.w && (x.aroma || x.taste || x.pairing || x.info || Object.keys(x.profile).length));
     if(!items.length) throw new Error('Es wurden keine Beschreibungen erkannt.');
     const lastRaw = obj.weine[obj.weine.length - 1] || {};
@@ -3436,7 +3446,7 @@ Regeln:
           let j = null; try{ j = await res.json(); }catch(e){}
           if(res.status === 404) throw new Error('Der KI-Dienst ist noch nicht eingerichtet (Funktion „ai-profile“, siehe Anleitung).');
           if(!res.ok) throw new Error((j && j.error) || 'Der KI-Dienst ist gerade nicht erreichbar.');
-          (j.profiles || []).forEach(p=>{ const w = cand.find(x=> x.id === (p && p.id)); const clean = TableParse.sanitizeProfile(p); if(w && Object.keys(clean).length) got.push({ w, profile: clean }); });
+          (j.profiles || []).forEach(p=>{ const w = cand.find(x=> x.id === (p && p.id)); const clean = w ? groundGrapes(TableParse.sanitizeProfile(p), w.label + ' ' + noteText(w)) : {}; if(w && Object.keys(clean).length) got.push({ w, profile: clean }); });
         }
         if(!got.length) throw new Error('Aus den Texten konnten keine Angaben abgeleitet werden.');
         renderAiReview(got); st('');
