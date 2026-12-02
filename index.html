@@ -2847,7 +2847,7 @@ Regeln:
 - Reihenfolge wie in der Karte.`;
   }
 
-  function notesPrompt(){
+  function notesPrompt(after){
     return `Du erhältst ein PDF mit Beschreibungen zu Weinen eines Restaurants (Geschmack, Aromen, Speiseempfehlungen, Hintergrundinfos).
 Erfasse zu JEDEM Wein, der beschrieben wird, die Angaben aus dem PDF.
 
@@ -2859,20 +2859,37 @@ Regeln:
 - "aroma": Duft und Aromen; "geschmack": Geschmack, Stil, Struktur; "passt": Speiseempfehlungen; "info": sonstiges Wissenswertes (Region, Ausbau, Besonderheiten).
 - Nur Angaben verwenden, die im PDF stehen. Nichts erfinden, nichts ergänzen. Fehlt eine Angabe: leerer Text "".
 - Kurz und sachlich auf Deutsch, ggf. wörtlich aus dem PDF übernehmen.
-- Reihenfolge wie im PDF.`;
+- Reihenfolge wie im PDF.${after ? `
+- WICHTIG: Ein Teil ist schon erfasst. Beginne erst NACH dem Wein „${after}“ (dieser und alle davor stehenden Weine entfallen) und liefere alle restlichen Weine.` : ''}`;
   }
 
-  function parseNotesJson(text){
-    const t = text.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-    const a = t.indexOf('{'), b = t.lastIndexOf('}');
-    if(a < 0 || b < a) throw new Error('Die Antwort enthielt keine Daten.');
-    let obj;
-    try{ obj = JSON.parse(t.slice(a, b + 1)); }catch(e){ throw new Error('Die Antwort war kein gültiges JSON.'); }
+  const CUT_MARK = '\n<<ABGESCHNITTEN>>';
+  const CUT_MSG = 'Die Weinkarte ist zu umfangreich für eine Auslese. Bitte in kleinere PDFs teilen.';
+
+  /* Liest die JSON-Antwort; ist sie abgeschnitten (Längenlimit), werden die vollständigen Einträge gerettet */
+  function jsonLenient(text, cut){
+    const t = text.replace(CUT_MARK, '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+    const a = t.indexOf('{');
+    if(a < 0) throw new Error('Die Antwort enthielt keine Daten.');
+    if(!cut){ const b = t.lastIndexOf('}'); try{ return { obj: JSON.parse(t.slice(a, b + 1)), cut: false }; }catch(e){} }
+    let end = t.length;
+    for(let n = 0; n < 60; n++){
+      end = t.lastIndexOf('}', end - 1);
+      if(end < a) break;
+      try{ return { obj: JSON.parse(t.slice(a, end + 1) + ']}'), cut: true }; }catch(e){}
+    }
+    throw new Error('Die Antwort war kein gültiges JSON.');
+  }
+
+  function parseNotesJson(text, cut){
+    const r = jsonLenient(text, cut || text.includes(CUT_MARK)); const obj = r.obj;
     if(!Array.isArray(obj.weine)) throw new Error('Die Antwort hatte nicht das erwartete Format.');
     const str = v=> String(v == null ? '' : v).trim();
     const items = obj.weine.map(w=> ({ e: str(w.e), w: str(w.w), aroma: str(w.aroma), taste: str(w.geschmack), pairing: str(w.passt), info: str(w.info) }))
       .filter(x=> x.w && (x.aroma || x.taste || x.pairing || x.info));
     if(!items.length) throw new Error('Es wurden keine Beschreibungen erkannt.');
+    const lastRaw = obj.weine[obj.weine.length - 1] || {};
+    items.cut = r.cut; items.last = (str(lastRaw.e) + ' ' + str(lastRaw.w)).trim();
     return items;
   }
 
@@ -2886,11 +2903,9 @@ Regeln:
   }
 
   function parseModelJson(text){
-    const t = text.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
-    const a = t.indexOf('{'), b = t.lastIndexOf('}');
-    if(a < 0 || b < a) throw new Error('Die Antwort enthielt keine Weindaten.');
+    if(text.includes(CUT_MARK)) throw new Error(CUT_MSG);
     let obj;
-    try{ obj = JSON.parse(t.slice(a, b + 1)); }catch(e){ throw new Error('Die Antwort war kein gültiges JSON.'); }
+    try{ obj = jsonLenient(text, false).obj; }catch(e){ throw new Error(e.message === 'Die Antwort enthielt keine Daten.' ? 'Die Antwort enthielt keine Weindaten.' : e.message); }
     if(!Array.isArray(obj.gebiete) || !Array.isArray(obj.weine)) throw new Error('Die Antwort hatte nicht das erwartete Format.');
     obj.gebiete = obj.gebiete.map(g=>({ land: String(g.land || '').trim(), gebiet: String(g.gebiet || '').trim(), lat: Number(g.lat), lon: Number(g.lon) }));
     obj.weine = obj.weine.filter(w=> w && Number.isInteger(w.g) && w.g >= 0 && w.g < obj.gebiete.length && String(w.w || '').trim());
@@ -2899,10 +2914,10 @@ Regeln:
   }
 
   /* Variante A: über den eigenen Server-Dienst (Supabase Edge Function), Key liegt dort */
-  async function extractServer(file, kind, onProgress){
+  async function extractServer(file, kind, onProgress, after){
     const data = await fileToBase64(file);
     let res;
-    try{ res = await Api.fn('extract-winelist', { restaurant_id: S.rid, pdf_base64: data, mode: kind, known: knownText() }); }
+    try{ res = await Api.fn('extract-winelist', { restaurant_id: S.rid, pdf_base64: data, mode: kind, known: knownText(), after: after || '' }); }
     catch(e){ throw new Error('Keine Verbindung zum Server.'); }
     const ct = res.headers.get('content-type') || '';
     if(res.status === 404) throw new Error('SERVER_MISSING');
@@ -2919,11 +2934,11 @@ Regeln:
       text += dec.decode(value, { stream: true }); onProgress(text.length);
     }
     if(/^\s*\{"error"/.test(text)){ try{ throw new Error(JSON.parse(text).error); }catch(e){ throw e; } }
-    return kind === 'notes' ? parseNotesJson(text) : parseModelJson(text);
+    return kind === 'notes' ? parseNotesJson(text, text.includes(CUT_MARK)) : parseModelJson(text);
   }
 
   /* Variante B: direkt über die Anthropic-API mit eigenem Key (Key bleibt im Browser) */
-  async function extractDirect(file, apiKey, kind, onProgress){
+  async function extractDirect(file, apiKey, kind, onProgress, after){
     const data = await fileToBase64(file);
     let res;
     try{
@@ -2934,7 +2949,7 @@ Regeln:
           model: API_MODEL, max_tokens: 32000, stream: true,
           messages: [{ role: 'user', content: [
             { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } },
-            { type: 'text', text: kind === 'notes' ? notesPrompt() : buildPrompt() }
+            { type: 'text', text: kind === 'notes' ? notesPrompt(after) : buildPrompt() }
           ]}]
         })
       });
@@ -2960,8 +2975,25 @@ Regeln:
         else if(ev.type === 'error'){ throw new Error((ev.error && ev.error.message) || 'Fehler der API.'); }
       }
     }
-    if(stop === 'max_tokens') throw new Error('Die Weinkarte ist zu umfangreich für eine Auslese. Bitte in kleinere PDFs teilen.');
-    return kind === 'notes' ? parseNotesJson(text) : parseModelJson(text);
+    if(stop === 'max_tokens'){ if(kind !== 'notes') throw new Error(CUT_MSG); return parseNotesJson(text, true); }
+    return kind === 'notes' ? parseNotesJson(text, false) : parseModelJson(text);
+  }
+
+  /* Beschreibungs-PDF: ist die Antwort zu lang, wird nach dem letzten erfassten Wein weitergelesen (höchstens 6 Durchgänge) */
+  async function extractNotes(file, key, onProgress, onRound){
+    const all = [], seen = new Set(); let after = '', partial = false;
+    for(let round = 1; round <= 6; round++){
+      if(onRound) onRound(round, all.length);
+      const part = key ? await extractDirect(file, key, 'notes', onProgress, after) : await extractServer(file, 'notes', onProgress, after);
+      let added = 0;
+      for(const it of part){ const k = norm(it.e + ' ' + it.w); if(seen.has(k)) continue; seen.add(k); all.push(it); added++; }
+      if(!part.cut){ partial = false; break; }
+      partial = true;
+      if(!added || !part.last) break;
+      after = part.last;
+    }
+    all.partial = partial;
+    return all;
   }
 
   /* ---------- Dialog ---------- */
@@ -3181,8 +3213,9 @@ Regeln:
       $('nRun').disabled = true; st('PDF wird gelesen …');
       const prog = n=> st('PDF wird ausgelesen … (' + n.toLocaleString('de-DE') + ' Zeichen)');
       try{
-        const items = key ? await extractDirect(file, key, 'notes', prog) : await extractServer(file, 'notes', prog);
+        const items = await extractNotes(file, key, prog, (r, n)=> r > 1 && st('Beschreibungen sind umfangreich – Teil ' + r + ' wird gelesen (bisher ' + n + ' Weine) …'));
         renderNotesReview(items, wines); st('');
+        if(items.partial) $('nSummary').textContent += ' Hinweis: Die PDF war sehr umfangreich, es konnten nicht alle Beschreibungen gelesen werden. Den Rest bitte aus einer kleineren PDF nachladen.';
         $('nStep1').hidden = true; $('nStep2').hidden = false;
       }catch(e){
         st(e.message === 'SERVER_MISSING' ? 'Der automatische Server-Dienst ist noch nicht eingerichtet. Bitte einen eigenen Anthropic-API-Key eintragen (siehe Anleitung).' : (e.message || 'Unbekannter Fehler.'), true);
