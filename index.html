@@ -1222,7 +1222,7 @@ const Api = (function(){
       try{
         res = await fetch(CONFIG.url + '/storage/v1/object/' + bucket + '/' + path, {
           method: 'POST',
-          headers: { 'apikey': CONFIG.key, 'authorization': 'Bearer ' + session.access_token, 'content-type': blob.type || 'image/jpeg', 'x-upsert': 'true' },
+          headers: { 'apikey': CONFIG.key, 'authorization': 'Bearer ' + session.access_token, 'content-type': blob.type || 'image/jpeg' },
           body: blob
         });
       }catch(e){ throw new Error('Keine Verbindung zum Server. Internet prüfen.'); }
