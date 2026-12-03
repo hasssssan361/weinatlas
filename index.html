@@ -278,7 +278,7 @@ textarea.m-field{min-height:64px;resize:vertical;}
 .m-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
 @media (max-width:560px){.m-grid,.m-row{grid-template-columns:1fr;}}
 .m-btn.small,.btn-s{padding:7px 14px;font-size:12px;}
-.btn-s{background:none;border:1px solid var(--line);color:var(--gold-bright);border-radius:30px;cursor:pointer;font-family:'IBM Plex Mono',monospace;letter-spacing:.05em;}
+.btn-s{text-decoration:none;display:inline-block;background:none;border:1px solid var(--line);color:var(--gold-bright);border-radius:30px;cursor:pointer;font-family:'IBM Plex Mono',monospace;letter-spacing:.05em;}
 .btn-s:hover{border-color:var(--gold);color:var(--parchment);}
 .btn-s.danger{color:#e08a96;}
 .btn-s.danger:hover{border-color:var(--wine-bright);}
@@ -2320,7 +2320,7 @@ const Admin = (function(){
           <td>${originText(w)}</td>
           <td class="num">${fmtPrice(w.price)}</td>
           <td class="hide-s">${profileStatus(w)}</td>
-          <td class="act"><button class="btn-s" data-feat="${esc(w.id)}" title="${featuredId === w.id ? 'Wein der Woche entfernen' : 'Zum Wein der Woche machen'}" aria-label="Wein der Woche">${featuredId === w.id ? '★' : '☆'}</button> <button class="btn-s" data-prof="${esc(w.id)}">Profil</button> <button class="btn-s" data-edit="${esc(w.id)}">Bearbeiten</button></td></tr>`).join('')
+          <td class="act"><button class="btn-s" data-feat="${esc(w.id)}" title="${featuredId === w.id ? 'Wein der Woche entfernen' : 'Zum Wein der Woche machen'}" aria-label="Wein der Woche">${featuredId === w.id ? '★' : '☆'}</button> ${!(w.profile && w.profile.status === 'approved') ? `<a class="btn-s" href="${esc(shopSearchUrl(w))}" target="_blank" rel="noopener noreferrer" title="Wein bei Mövenpick suchen (Profil-PDF)">Mövenpick</a> ` : ''}<button class="btn-s" data-prof="${esc(w.id)}">Profil</button> <button class="btn-s" data-edit="${esc(w.id)}">Bearbeiten</button></td></tr>`).join('')
       + `</tbody></table><p class="l-sub" style="margin-top:12px">${rows.length} von ${list.length} Weinen</p>`;
   }
 
@@ -2465,6 +2465,14 @@ const Admin = (function(){
     { key: 'image_path', box: 'eImgBox', inp: 'eImg', del: 'eImgDel', suffix: '-', label: 'Flaschenbild', hint: 'Flasche hochkant vor ruhigem Hintergrund.' },
     { key: 'closure_image_path', box: 'eCImgBox', inp: 'eCImg', del: 'eCImgDel', suffix: '-k-', square: true, label: 'Verschluss / Flaschenkopf', hint: 'So, wie die Flasche im Regal zu sehen ist (Kapsel, Korken, Wachs).' }
   ];
+
+  /* Suchlink beim Händler (öffnet nur die Suche; es werden keine Daten automatisch abgerufen) */
+  function shopSearchUrl(w){
+    // Erzeuger + Kern der Bezeichnung: ohne Jahrgang, ohne Zusätze nach Gedankenstrich/Komma/Klammer, höchstens 8 Wörter
+    const core = String(w.label || '').split(/\s[–—-]\s|[,(]/)[0].replace(/\b(19|20)\d{2}\b/g, ' ').replace(/[·|]/g, ' ');
+    const q = [w.producer, core].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 8).join(' ');
+    return 'https://www.moevenpick-wein.de/catalogsearch/result/?q=' + encodeURIComponent(q);
+  }
 
   /* Foto verkleinern (längste Seite max. 1000 px, JPEG): spart Speicher und Datenvolumen */
   async function shrinkImage(file){
@@ -3007,7 +3015,7 @@ Regeln:
   }
 
   function notesPrompt(after){
-    return `Du erhältst ein PDF mit Beschreibungen zu Weinen eines Restaurants (Geschmack, Aromen, Speiseempfehlungen, Hintergrundinfos).
+    return `Du erhältst ein oder mehrere PDFs mit Beschreibungen zu Weinen eines Restaurants (bei mehreren PDFs meist ein Wein je PDF) (Geschmack, Aromen, Speiseempfehlungen, Hintergrundinfos).
 Erfasse zu JEDEM Wein, der beschrieben wird, die Angaben aus dem PDF.
 
 Antworte AUSSCHLIESSLICH mit einem JSON-Objekt, ohne Erklärtext und ohne Markdown-Codeblock, in genau dieser Form:
@@ -3086,9 +3094,10 @@ Regeln:
 
   /* Variante A: über den eigenen Server-Dienst (Supabase Edge Function), Key liegt dort */
   async function extractServer(file, kind, onProgress, after){
-    const data = await fileToBase64(file);
+    const datas = await Promise.all((Array.isArray(file) ? file : [file]).map(fileToBase64));
+    const data = datas[0];
     let res;
-    try{ res = await Api.fn('extract-winelist', { restaurant_id: S.rid, pdf_base64: data, mode: kind, known: knownText(), after: after || '' }); }
+    try{ res = await Api.fn('extract-winelist', { restaurant_id: S.rid, pdf_base64: data, pdfs: datas, mode: kind, known: knownText(), after: after || '' }); }
     catch(e){ throw new Error('Keine Verbindung zum Server.'); }
     const ct = res.headers.get('content-type') || '';
     if(res.status === 404) throw new Error('SERVER_MISSING');
@@ -3110,7 +3119,7 @@ Regeln:
 
   /* Variante B: direkt über die Anthropic-API mit eigenem Key (Key bleibt im Browser) */
   async function extractDirect(file, apiKey, kind, onProgress, after){
-    const data = await fileToBase64(file);
+    const datas = await Promise.all((Array.isArray(file) ? file : [file]).map(fileToBase64));
     let res;
     try{
       res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -3119,7 +3128,7 @@ Regeln:
         body: JSON.stringify({
           model: API_MODEL, max_tokens: 32000, stream: true,
           messages: [{ role: 'user', content: [
-            { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } },
+            ...datas.map(data=> ({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } })),
             { type: 'text', text: kind === 'notes' ? notesPrompt(after) : buildPrompt() }
           ]}]
         })
@@ -3151,17 +3160,33 @@ Regeln:
   }
 
   /* Beschreibungs-PDF: ist die Antwort zu lang, wird nach dem letzten erfassten Wein weitergelesen (höchstens 6 Durchgänge) */
-  async function extractNotes(file, key, onProgress, onRound){
-    const all = [], seen = new Set(); let after = '', partial = false;
-    for(let round = 1; round <= 6; round++){
-      if(onRound) onRound(round, all.length);
-      const part = key ? await extractDirect(file, key, 'notes', onProgress, after) : await extractServer(file, 'notes', onProgress, after);
-      let added = 0;
-      for(const it of part){ const k = norm(it.e + ' ' + it.w); if(seen.has(k)) continue; seen.add(k); all.push(it); added++; }
-      if(!part.cut){ partial = false; break; }
-      partial = true;
-      if(!added || !part.last) break;
-      after = part.last;
+  async function extractNotes(files, key, onProgress, onRound){
+    files = Array.isArray(files) ? files : [files];
+    // Bündel: höchstens 5 PDFs und ca. 12 MB je KI-Aufruf (ein Bündel zählt als ein Auslesen im Kontingent)
+    const batches = []; let cur = [], size = 0;
+    for(const f of files){
+      if(cur.length && (cur.length >= 5 || size + f.size > 12 * 1024 * 1024)){ batches.push(cur); cur = []; size = 0; }
+      cur.push(f); size += f.size;
+    }
+    if(cur.length) batches.push(cur);
+    const all = [], seen = new Set(); let partial = false;
+    for(let b = 0; b < batches.length; b++){
+      let after = '';
+      try{
+        for(let round = 1; round <= 6; round++){
+          if(onRound) onRound(b + 1, batches.length, round, all.length);
+          const part = key ? await extractDirect(batches[b], key, 'notes', onProgress, after) : await extractServer(batches[b], 'notes', onProgress, after);
+          let added = 0;
+          for(const it of part){ const k = norm(it.e + ' ' + it.w); if(seen.has(k)) continue; seen.add(k); all.push(it); added++; }
+          if(!part.cut) break;
+          if(round === 6 || !added || !part.last){ partial = true; break; }
+          after = part.last;
+        }
+      }catch(e){
+        if(!all.length || e.message === 'SERVER_MISSING') throw e;
+        all.error = 'Nach ' + b + ' von ' + batches.length + ' Bündeln abgebrochen: ' + e.message;
+        break;
+      }
     }
     all.partial = partial;
     return all;
@@ -3361,7 +3386,8 @@ Regeln:
         <p class="modal-lead">PDF mit Geschmacksbeschreibungen auswählen (z. B. die zweite Karte mit Aromen, Stil und Speiseempfehlungen).
         Die Beschreibungen werden den Weinen der Karte zugeordnet; vor dem Speichern prüfst du die Zuordnung.
         Aus den Texten werden im selben Durchgang auch die Profile (Skalen, Aromen, Speisen) als <b>Entwurf</b> vorgeschlagen, ein zweites KI-Auslesen ist nicht nötig.</p>
-        <label class="m-label">PDF (bis 20 MB)<input class="m-field" type="file" id="nFile" accept="application/pdf,.pdf"></label>
+        <label class="m-label">PDF-Dateien (eine Beschreibungs-Karte oder viele einzelne Profil-PDFs auf einmal)<input class="m-field" type="file" id="nFile" accept="application/pdf,.pdf" multiple></label>
+        <p class="m-note">Mehrere Dateien: mit Strg bzw. ⌘ (oder „Alle auswählen“) markieren. Je bis zu 5 PDFs werden zusammen ausgelesen und zählen als ein KI-Auslesen.</p>
         <label class="m-label">Eigener Anthropic-API-Key (optional)
           <input class="m-field" type="password" id="nKey" placeholder="sk-ant-… (leer = automatischer Server-Dienst)" autocomplete="off" value="${esc(savedKey)}"></label>
         <button class="m-btn" id="nRun">PDF auslesen</button>
@@ -3377,17 +3403,21 @@ Regeln:
     const st = (m, e)=>{ const x = $('nStatus'); if(x){ x.textContent = m || ''; x.classList.toggle('err', !!e); } };
     $('nBack').onclick = ()=>{ $('nStep1').hidden = false; $('nStep2').hidden = true; };
     $('nRun').onclick = async ()=>{
-      const file = $('nFile').files[0], key = $('nKey').value.trim();
-      if(!file) return st('Bitte eine PDF-Datei auswählen.', true);
-      if(file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) return st('Die Datei ist keine PDF.', true);
-      if(file.size > MAX_PDF_BYTES) return st('Die PDF ist größer als 20 MB.', true);
+      const files = [...$('nFile').files], key = $('nKey').value.trim();
+      if(!files.length) return st('Bitte mindestens eine PDF-Datei auswählen.', true);
+      const bad = files.find(f=> f.type !== 'application/pdf' && !/\.pdf$/i.test(f.name));
+      if(bad) return st('„' + bad.name + '“ ist keine PDF.', true);
+      const big = files.find(f=> f.size > MAX_PDF_BYTES);
+      if(big) return st('„' + big.name + '“ ist größer als 20 MB.', true);
+      if(files.length > 100) return st('Bitte höchstens 100 PDFs auf einmal.', true);
       if(key && !/^sk-ant-/.test(key)) return st('Der API-Key muss mit sk-ant- beginnen.', true);
       $('nRun').disabled = true; st('PDF wird gelesen …');
       const prog = n=> st('PDF wird ausgelesen … (' + n.toLocaleString('de-DE') + ' Zeichen)');
       try{
-        const items = await extractNotes(file, key, prog, (r, n)=> r > 1 && st('Beschreibungen sind umfangreich – Teil ' + r + ' wird gelesen (bisher ' + n + ' Weine) …'));
+        const items = await extractNotes(files, key, prog, (b, nb, r, n)=> st((nb > 1 ? 'Bündel ' + b + ' von ' + nb + ' wird gelesen' : 'PDF wird gelesen') + (r > 1 ? ', Teil ' + r : '') + ' (bisher ' + n + ' Weine) …'));
         renderNotesReview(items, wines); st('');
         if(items.partial) $('nSummary').textContent += ' Hinweis: Die PDF war sehr umfangreich, es konnten nicht alle Beschreibungen gelesen werden. Den Rest bitte aus einer kleineren PDF nachladen.';
+        if(items.error) $('nErr').textContent = items.error + ' Die bisher gelesenen Weine kannst du trotzdem speichern.';
         $('nStep1').hidden = true; $('nStep2').hidden = false;
       }catch(e){
         st(e.message === 'SERVER_MISSING' ? 'Der automatische Server-Dienst ist noch nicht eingerichtet. Bitte einen eigenen Anthropic-API-Key eintragen (siehe Anleitung).' : (e.message || 'Unbekannter Fehler.'), true);
