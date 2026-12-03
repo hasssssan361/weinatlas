@@ -434,6 +434,13 @@ footer{text-align:center;color:var(--parchment-dim);font-size:12px;margin-top:40
 .bottle-box.sq{height:96px;}
 .s-bottle.s-cap{height:54px;}
 .s-card.open .s-bottle.s-cap{width:140px;height:140px;}
+.shops{display:inline-block;position:relative;}
+.shops>summary{list-style:none;}
+.shops>summary::-webkit-details-marker{display:none;}
+.shops-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:30;min-width:190px;background:var(--ink);border:1px solid var(--line);border-radius:10px;padding:6px;box-shadow:0 8px 24px #0008;text-align:left;}
+.shops-menu a{display:block;padding:7px 10px;border-radius:6px;color:var(--gold-bright);text-decoration:none;font-size:13px;white-space:nowrap;}
+.shops-menu a:hover{background:rgba(201,163,93,.12);}
+.shops-menu a span{color:var(--parchment-dim);font-size:11px;}
 
 
 </style>
@@ -2213,6 +2220,8 @@ const Admin = (function(){
       $('admTeam').onclick = team;
       $('admQ').oninput = e=>{ filter.q = e.target.value; renderList(); };
       $('admMode').onchange = e=>{ filter.mode = e.target.value; renderList(); };
+      // offenes Shop-Menü schließen, wenn woanders geklickt wird
+      document.addEventListener('click', e=>{ document.querySelectorAll('details.shops[open]').forEach(d=>{ if(!d.contains(e.target)) d.open = false; }); });
       $('admList').addEventListener('click', e=>{
         const b = e.target.closest('[data-edit]'); if(b) return edit(b.dataset.edit);
         const p = e.target.closest('[data-prof]'); if(p) return profileEdit(p.dataset.prof);
@@ -2320,7 +2329,7 @@ const Admin = (function(){
           <td>${originText(w)}</td>
           <td class="num">${fmtPrice(w.price)}</td>
           <td class="hide-s">${profileStatus(w)}</td>
-          <td class="act"><button class="btn-s" data-feat="${esc(w.id)}" title="${featuredId === w.id ? 'Wein der Woche entfernen' : 'Zum Wein der Woche machen'}" aria-label="Wein der Woche">${featuredId === w.id ? '★' : '☆'}</button> ${!(w.profile && w.profile.status === 'approved') ? `<a class="btn-s" href="${esc(shopSearchUrl(w))}" target="_blank" rel="noopener noreferrer" title="Wein bei Mövenpick suchen (Profil-PDF)">Mövenpick</a> ` : ''}<button class="btn-s" data-prof="${esc(w.id)}">Profil</button> <button class="btn-s" data-edit="${esc(w.id)}">Bearbeiten</button></td></tr>`).join('')
+          <td class="act"><button class="btn-s" data-feat="${esc(w.id)}" title="${featuredId === w.id ? 'Wein der Woche entfernen' : 'Zum Wein der Woche machen'}" aria-label="Wein der Woche">${featuredId === w.id ? '★' : '☆'}</button> ${!(w.profile && w.profile.status === 'approved') ? `<details class="shops"><summary class="btn-s" title="Wein bei Händlern suchen (Profil-PDF, Beschreibung)">Shops ▾</summary><div class="shops-menu">${shopLinks(w).map(l=> `<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(l.name)}${l.hint ? ` <span>${esc(l.hint)}</span>` : ''}</a>`).join('')}</div></details> ` : ''}<button class="btn-s" data-prof="${esc(w.id)}">Profil</button> <button class="btn-s" data-edit="${esc(w.id)}">Bearbeiten</button></td></tr>`).join('')
       + `</tbody></table><p class="l-sub" style="margin-top:12px">${rows.length} von ${list.length} Weinen</p>`;
   }
 
@@ -2466,12 +2475,23 @@ const Admin = (function(){
     { key: 'closure_image_path', box: 'eCImgBox', inp: 'eCImg', del: 'eCImgDel', suffix: '-k-', square: true, label: 'Verschluss / Flaschenkopf', hint: 'So, wie die Flasche im Regal zu sehen ist (Kapsel, Korken, Wachs).' }
   ];
 
-  /* Suchlink beim Händler (öffnet nur die Suche; es werden keine Daten automatisch abgerufen) */
-  function shopSearchUrl(w){
-    // Erzeuger + Kern der Bezeichnung: ohne Jahrgang, ohne Zusätze nach Gedankenstrich/Komma/Klammer, höchstens 8 Wörter
+  /* Suchlinks bei Händlern (öffnen nur die Suche; es werden keine Daten automatisch abgerufen) */
+  const SHOPS = [
+    { name: 'Mövenpick', url: 'https://www.moevenpick-wein.de/catalogsearch/result/?q=' },
+    { name: 'Hafenstadt', url: 'https://hafenstadthamburg.com/sortiment?q=' },
+    { name: 'Wein am Limit', url: 'https://shop.weinamlimit.de/search?search=' },
+    // Weingüter mit eigenem Shop: nur bei passendem Erzeuger, gesucht wird ohne den Erzeugernamen
+    { name: 'Weingut Spiess', url: 'https://www.spiess-wein.de/search?q=', producer: /spiess/i, own: true },
+    { name: 'Weingut Max Müller', url: 'https://www.max-mueller.de/?content=shop&pp=99&p=5', producer: /max\s*m(ü|ue)ller/i, noSearch: true }
+  ];
+  function shopQuery(w, withProducer){
+    // Kern der Bezeichnung: ohne Jahrgang, ohne Zusätze nach Gedankenstrich/Komma/Klammer, höchstens 8 Wörter
     const core = String(w.label || '').split(/\s[–—-]\s|[,(]/)[0].replace(/\b(19|20)\d{2}\b/g, ' ').replace(/[·|]/g, ' ');
-    const q = [w.producer, core].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 8).join(' ');
-    return 'https://www.moevenpick-wein.de/catalogsearch/result/?q=' + encodeURIComponent(q);
+    return [withProducer ? w.producer : '', core].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().split(' ').slice(0, 8).join(' ');
+  }
+  function shopLinks(w){
+    return SHOPS.filter(s=> !s.producer || s.producer.test(w.producer || ''))
+      .map(s=> ({ name: s.name, hint: s.noSearch ? 'Shop, ohne Suche' : '', url: s.noSearch ? s.url : s.url + encodeURIComponent(shopQuery(w, !s.own)) }));
   }
 
   /* Foto verkleinern (längste Seite max. 1000 px, JPEG): spart Speicher und Datenvolumen */
