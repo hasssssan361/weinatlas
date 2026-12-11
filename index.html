@@ -2,9 +2,17 @@
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#100d0b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Weinatlas">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="robots" content="noindex">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co https://api.anthropic.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co https://api.anthropic.com; base-uri 'none'; form-action 'none'; manifest-src 'self'; worker-src 'self'">
 <title>Weinatlas</title>
 <style>
 /* Schriften werden selbst ausgeliefert (Ordner fonts/), keine Verbindung zu Google-Servern (DSGVO) */
@@ -441,6 +449,15 @@ footer{text-align:center;color:var(--parchment-dim);font-size:12px;margin-top:40
 .shops-menu a{display:block;padding:7px 10px;border-radius:6px;color:var(--gold-bright);text-decoration:none;font-size:13px;white-space:nowrap;}
 .shops-menu a:hover{background:rgba(201,163,93,.12);}
 .shops-menu a span{color:var(--parchment-dim);font-size:11px;}
+
+/* App-Modus (Handy/Tablet): Abstände für Notch und Home-Leiste, kein Zoom beim Tippen in Felder */
+@supports (padding:max(0px)){
+  .topbar{padding-top:max(10px,env(safe-area-inset-top));padding-left:max(22px,env(safe-area-inset-left));padding-right:max(22px,env(safe-area-inset-right));}
+  .wrap{padding-bottom:calc(60px + env(safe-area-inset-bottom));}
+  @media (max-width:640px){ .topbar{padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));} }
+}
+@media (pointer:coarse){ input,select,textarea,.m-field,.m-select{font-size:16px;} }
+html{-webkit-tap-highlight-color:transparent;}
 
 
 </style>
@@ -3791,6 +3808,24 @@ $('newPwForm').addEventListener('submit', async e=>{
   }catch(err){ msg.textContent = err.message; msg.classList.add('err'); }
 });
 
+/* ---------- App-Installation (PWA) ---------- */
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); installEvt = e; });
+window.addEventListener('appinstalled', ()=>{ installEvt = null; });
+if('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')){
+  window.addEventListener('load', ()=>{ navigator.serviceWorker.register('sw.js').catch(()=>{}); });
+}
+function installBlock(){
+  const standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+  if(standalone) return '<p class="m-note" style="margin-top:0">✓ Du nutzt das Weinatlas bereits als App.</p>';
+  const ua = navigator.userAgent || '';
+  const ios = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  if(installEvt) return '<button class="m-btn secondary" id="acInstall">App installieren</button>';
+  if(ios) return '<p class="m-note" style="margin-top:0"><b>iPhone / iPad:</b> In Safari unten auf das Teilen-Symbol (Quadrat mit Pfeil) tippen, dann „Zum Home-Bildschirm“ wählen. Danach startet das Weinatlas wie eine App.</p>';
+  if(/Android/.test(ua)) return '<p class="m-note" style="margin-top:0"><b>Android:</b> In Chrome oben rechts auf das Menü (⋮) tippen und „App installieren“ bzw. „Zum Startbildschirm hinzufügen“ wählen.</p>';
+  return '<p class="m-note" style="margin-top:0"><b>Computer:</b> In Chrome oder Edge in der Adressleiste auf das Installieren-Symbol klicken.</p>';
+}
+
 /* ---------- Konto-Menü ---------- */
 $('userBtn').addEventListener('click', ()=>{
   const body = Modal.open('Konto', S.profile && S.profile.display_name ? S.profile.display_name : (Api.user && Api.user.email), `
@@ -3806,12 +3841,21 @@ $('userBtn').addEventListener('click', ()=>{
       <button class="m-btn" id="acSave">Speichern</button>
     </div>
     <div class="m-status" id="acMsg"></div>
+    <div class="s-sub">App</div>
+    ${installBlock()}
     <div class="s-sub">Datenschutz</div>
     <p class="m-note" style="margin-top:0">Gespeichert werden E-Mail, Anzeigename, Lernfortschritt und Quiz-Ergebnisse. Die Funktion „PDF auslesen“ sendet das hochgeladene PDF zur Auswertung an einen KI-Dienst (Anthropic); sie wird nur von Inhabern und Bearbeitern ausgelöst.</p>
     <div class="m-actions" style="justify-content:flex-start">
       <button class="m-btn secondary" id="acExport">Meine Daten herunterladen</button>
       <button class="m-btn secondary" id="acDelete" style="color:#e08a96">Konto löschen</button>
     </div>`);
+  const inst = $('acInstall');
+  if(inst) inst.onclick = async ()=>{
+    if(!installEvt) return;
+    installEvt.prompt();
+    try{ await installEvt.userChoice; }catch(e){}
+    installEvt = null; inst.hidden = true;
+  };
   $('acExport').onclick = async ()=>{
     const msg = $('acMsg'); msg.classList.remove('err'); msg.textContent = '';
     try{
