@@ -430,18 +430,23 @@ footer{text-align:center;color:var(--parchment-dim);font-size:12px;margin-top:40
 
 /* Flasche & Lagerort */
 .bottle-box{width:96px;height:144px;border:1px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#fff1;font-size:12px;color:var(--parchment-dim);flex:none;}
-.bottle-box img{max-width:100%;max-height:100%;object-fit:contain;}
-.s-find{display:flex;gap:14px;align-items:center;margin:10px 0 4px;}
-.s-bottle{width:54px;height:96px;flex:none;border-radius:8px;overflow:hidden;background:#fff;display:flex;align-items:center;justify-content:center;transition:width .2s,height .2s;}
-.s-bottle img{max-width:100%;max-height:100%;object-fit:contain;}
-.s-card.open .s-bottle{width:140px;height:250px;}
+.bottle-box img{max-width:100%;max-height:100%;border-radius:10px;}
+/* mit Bild: kein fester Rahmen, die Größe folgt dem Foto (keine hellen Ränder) */
+.bottle-box:has(img){width:auto;height:auto;min-width:64px;border:0;background:none;}
+.bottle-box:has(img) img{max-height:144px;max-width:120px;}
+.bottle-box.sq:has(img){height:auto;}
+.bottle-box.sq:has(img) img{max-height:110px;}
+.s-find{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:10px 0 4px;}
+.s-bottle{flex:none;display:flex;}
+.s-bottle img{height:96px;width:auto;max-width:130px;object-fit:cover;border-radius:8px;transition:height .2s;}
+.s-card.open .s-bottle img{height:250px;max-width:100%;}
 .s-findtxt{display:flex;flex-direction:column;gap:4px;font-size:14px;}
 .s-findtxt b{font-size:16px;color:var(--gold-bright);}
 .img-slots{display:flex;gap:16px;flex-wrap:wrap;}
 .img-slot{display:flex;gap:12px;align-items:flex-start;flex:1;min-width:260px;}
 .bottle-box.sq{height:96px;}
-.s-bottle.s-cap{height:54px;}
-.s-card.open .s-bottle.s-cap{width:140px;height:140px;}
+.s-bottle.s-cap img{height:64px;}
+.s-card.open .s-bottle.s-cap img{height:140px;}
 .shops{display:inline-block;position:relative;}
 .shops>summary{list-style:none;}
 .shops>summary::-webkit-details-marker{display:none;}
@@ -483,7 +488,7 @@ html{-webkit-tap-highlight-color:transparent;}
     <button class="m-btn" id="loginBtn" type="submit">Anmelden</button>
     <div class="m-status" id="loginMsg" role="status"></div>
     <button class="link-btn" type="button" id="forgotBtn">Passwort vergessen?</button>
-    <p class="app-version">Version 1.0.0</p>
+    <p class="app-version">Version 1.0.1</p>
   </form>
   <form class="login-card" id="newPwForm" hidden>
     <div class="eyebrow">Passwort</div>
@@ -3860,7 +3865,7 @@ $('userBtn').addEventListener('click', ()=>{
       <button class="m-btn secondary" id="acExport">Meine Daten herunterladen</button>
       <button class="m-btn secondary" id="acDelete" style="color:#e08a96">Konto löschen</button>
     </div>
-    <p class="app-version">Weinatlas · Version 1.0.0</p>`);
+    <p class="app-version">Weinatlas · Version 1.0.1</p>`);
   const inst = $('acInstall');
   if(inst) inst.onclick = async ()=>{
     if(!installEvt) return;
