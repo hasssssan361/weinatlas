@@ -1,6 +1,6 @@
 /* Weinatlas – Service Worker: hält die App-Hülle (Seite, Schriften, Symbole) offline bereit.
    Daten (Supabase), KI-Aufrufe und Bilder anderer Adressen laufen NIE darüber und werden nie zwischengespeichert. */
-const CACHE = 'weinatlas-454d93fd26';
+const CACHE = 'weinatlas-8e1ccdc62e';
 const SHELL = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png", "./fonts/fraunces-latin-300-normal.woff2", "./fonts/fraunces-latin-500-italic.woff2", "./fonts/fraunces-latin-500-normal.woff2", "./fonts/fraunces-latin-600-normal.woff2", "./fonts/ibm-plex-mono-latin-400-normal.woff2", "./fonts/ibm-plex-mono-latin-500-normal.woff2", "./fonts/inter-latin-400-normal.woff2", "./fonts/inter-latin-500-normal.woff2", "./fonts/inter-latin-600-normal.woff2"];
 
 self.addEventListener('install', e => {
